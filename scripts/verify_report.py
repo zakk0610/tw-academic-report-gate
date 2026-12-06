@@ -1,0 +1,1739 @@
+#!/usr/bin/env python3
+"""Deterministic verification gate for Taiwan legal & social-science term papers and oral slides.
+
+Zero external dependencies (Python 3.9+ stdlib only). Works across Antigravity,
+Claude Code / Claude.ai Code Execution, ChatGPT / Codex, and local machines.
+
+Subcommands:
+  paper   Audit a term paper (.md, .txt, .docx) against rules R1-R4, R6-R8.
+  slides  Audit an oral presentation deck (.pptx, .md, .txt) against rule R5.
+  doctor  Verify runtime environment and built-in XML/ZIP parsers.
+
+Exit codes:
+  0  PASS (no BLOCK findings; WARN allowed unless --strict)
+  1  FAIL (one or more BLOCK findings, or WARN with --strict)
+  2  Runtime / usage error
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import zipfile
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Iterable, Sequence
+import xml.etree.ElementTree as ET
+
+
+# ---------------------------------------------------------------------------
+# Data structures
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Paragraph:
+    index: int
+    section_title: str
+    section_role: str  # intro | body | conclusion | references | unknown
+    text: str
+    raw_text: str
+    is_bullet: bool
+    char_count: int
+
+
+@dataclass
+class Heading:
+    level: int
+    title: str
+    role: str  # intro | body | conclusion | references | unknown
+
+
+@dataclass
+class PaperDoc:
+    paragraphs: list[Paragraph]
+    headings: list[Heading]
+
+
+@dataclass
+class Slide:
+    index: int
+    title: str
+    bullets: list[str]
+    body_text: str
+    notes: str
+    char_count: int
+    notes_spoken_units: int
+    role: str  # cover | outline | background | core | conclusion | references | unknown
+
+
+@dataclass
+class Finding:
+    rule_id: str
+    severity: str  # BLOCK | WARN
+    location: str
+    message: str
+    excerpt: str
+    fix: str
+
+
+# ---------------------------------------------------------------------------
+# Text helpers
+# ---------------------------------------------------------------------------
+
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+WORD_RE = re.compile(r"[A-Za-z0-9]+")
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?])\s*")
+
+MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*$")
+TW_SECTION_HEADING_RE = re.compile(
+    r"^(第[一二三四五六七八九十百]+[章節]|"
+    r"[壹貳參肆伍陸柒捌玖拾][、．.\s]|"
+    r"[一二三四五六七八九十]+[、．.]|"
+    r"（[一二三四五六七八九十]+）|\([一二三四五六七八九十]+\)|"
+    r"\d+\.\d*\s+)"
+)
+STANDALONE_HEADING_RE = re.compile(
+    r"^(緒論|前言|導論|序論|結論|結語|代結論|總結|結論與建議|結語與建議|"
+    r"研究結論|參考文獻|參考資料|引用文獻|附錄|註釋)$"
+)
+MD_BULLET_RE = re.compile(r"^\s*(?:[-*+•●▪]|\d+[.)])\s+(.+)$")
+MD_FOOTNOTE_DEF_RE = re.compile(r"^\[\^[^\]]+\]:")
+BOLD_LEAD_IN_RE = re.compile(
+    r"^\s*(?:[-*+•]|\d+[.)])?\s*\*\*[^*\n]{2,24}[：:]\*\*"
+)
+
+
+def count_cjk_and_words(text: str) -> int:
+    """Count CJK characters plus English/numeric tokens."""
+    return len(CJK_RE.findall(text)) + len(WORD_RE.findall(text))
+
+
+def count_spoken_units(text: str) -> int:
+    """Estimate spoken Chinese-equivalent character units (1 CJK = 1, 1 EN word = 2)."""
+    return len(CJK_RE.findall(text)) + 2 * len(WORD_RE.findall(text))
+
+
+def strip_markdown_inline(text: str) -> str:
+    text = re.sub(r"\[\^[^\]]+\]", "", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"\*([^*]+)\*", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    return text.strip()
+
+
+def split_sentences(text: str) -> list[str]:
+    parts = [s.strip() for s in SENTENCE_SPLIT_RE.split(text.strip()) if s.strip()]
+    return parts
+
+
+def trim_excerpt(text: str, limit: int = 84) -> str:
+    clean = re.sub(r"\s+", " ", text).strip()
+    if len(clean) <= limit:
+        return clean
+    return clean[: limit - 1] + "…"
+
+
+# ---------------------------------------------------------------------------
+# Section & slide role classification
+# ---------------------------------------------------------------------------
+
+ROLE_REFERENCES_RE = re.compile(
+    r"(參考文獻|參考資料|引用文獻|附錄|註釋|Bibliography|References)", re.IGNORECASE
+)
+ROLE_CONCLUSION_RE = re.compile(
+    r"(結論|結語|代結論|總結|總結論|研究結論|Conclusion)", re.IGNORECASE
+)
+ROLE_INTRO_RE = re.compile(
+    r"(緒論|前言|導論|序論|研究背景|研究動機|研究目的|研究方法|研究範圍|研究限制|問題意識|Introduction)",
+    re.IGNORECASE,
+)
+
+
+def classify_section_role(title: str, parent_role: str = "unknown") -> str:
+    if ROLE_REFERENCES_RE.search(title):
+        return "references"
+    if ROLE_CONCLUSION_RE.search(title):
+        return "conclusion"
+    if parent_role == "conclusion":
+        return "conclusion"
+    if ROLE_INTRO_RE.search(title):
+        return "intro"
+    if parent_role == "intro":
+        return "intro"
+    if title:
+        return "body"
+    return parent_role if parent_role != "unknown" else "body"
+
+
+def infer_tw_heading_level(line: str) -> int | None:
+    stripped = line.strip()
+    if not stripped or len(stripped) > 42 or stripped.endswith(("。", "？", "！", "；", "：")):
+        return None
+    if STANDALONE_HEADING_RE.match(stripped):
+        return 1
+    if re.match(r"^(第[一二三四五六七八九十百]+章|[壹貳參肆伍陸柒捌玖拾][、．.\s])", stripped):
+        return 1
+    if re.match(r"^(第[一二三四五六七八九十百]+節|[一二三四五六七八九十]+[、．.])", stripped):
+        return 2
+    if re.match(r"^(（[一二三四五六七八九十]+）|\([一二三四五六七八九十]+\))", stripped):
+        return 3
+    if re.match(r"^\d+\.\d+\s+\S+", stripped):
+        return 3
+    if re.match(r"^\d+\.\s+\S+", stripped) and len(stripped) <= 28:
+        return 2
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Paper loaders (.md, .txt, .docx)
+# ---------------------------------------------------------------------------
+
+
+def load_paper_markdown(path: Path) -> PaperDoc:
+    raw_lines = path.read_text(encoding="utf-8-sig").splitlines()
+    paragraphs: list[Paragraph] = []
+    headings: list[Heading] = []
+    heading_stack: list[tuple[int, str, str]] = []
+    current_title = "（未分節）"
+    current_role = "body"
+    buf: list[str] = []
+    in_code_block = False
+    para_idx = 0
+
+    def flush_buf() -> None:
+        nonlocal para_idx
+        if not buf:
+            return
+        raw_joined = " ".join(x.strip() for x in buf if x.strip())
+        buf.clear()
+        if not raw_joined:
+            return
+        clean = strip_markdown_inline(raw_joined)
+        if not clean:
+            return
+        para_idx += 1
+        paragraphs.append(
+            Paragraph(
+                index=para_idx,
+                section_title=current_title,
+                section_role=current_role,
+                text=clean,
+                raw_text=raw_joined,
+                is_bullet=False,
+                char_count=count_cjk_and_words(clean),
+            )
+        )
+
+    def push_heading(level: int, title: str) -> None:
+        nonlocal current_title, current_role
+        while heading_stack and heading_stack[-1][0] >= level:
+            heading_stack.pop()
+        parent_role = heading_stack[-1][2] if heading_stack else "unknown"
+        role = classify_section_role(title, parent_role)
+        heading_stack.append((level, title, role))
+        headings.append(Heading(level=level, title=title, role=role))
+        current_title = title
+        current_role = role
+
+    for line in raw_lines:
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            flush_buf()
+            in_code_block = not in_code_block
+            continue
+        if in_code_block:
+            continue
+        if not stripped:
+            flush_buf()
+            continue
+        if MD_FOOTNOTE_DEF_RE.match(stripped):
+            flush_buf()
+            continue
+        # Skip markdown table rows and horizontal rules
+        if stripped.startswith("|") and stripped.endswith("|"):
+            flush_buf()
+            continue
+        if re.match(r"^[-*_]{3,}$", stripped):
+            flush_buf()
+            continue
+
+        m_hd = MD_HEADING_RE.match(stripped)
+        if m_hd:
+            flush_buf()
+            level = len(m_hd.group(1))
+            title = strip_markdown_inline(m_hd.group(2))
+            # Skip H1 document title if it's the very first line and not a section name
+            if level == 1 and para_idx == 0 and not heading_stack and not (
+                ROLE_INTRO_RE.search(title)
+                or ROLE_CONCLUSION_RE.search(title)
+                or TW_SECTION_HEADING_RE.match(title)
+            ):
+                current_title = title
+                continue
+            push_heading(level, title)
+            continue
+
+        tw_level = infer_tw_heading_level(stripped)
+        if tw_level is not None and not buf:
+            flush_buf()
+            push_heading(tw_level, strip_markdown_inline(stripped))
+            continue
+
+        m_bullet = MD_BULLET_RE.match(line)
+        if m_bullet:
+            flush_buf()
+            clean = strip_markdown_inline(m_bullet.group(1))
+            if clean:
+                para_idx += 1
+                paragraphs.append(
+                    Paragraph(
+                        index=para_idx,
+                        section_title=current_title,
+                        section_role=current_role,
+                        text=clean,
+                        raw_text=line.strip(),
+                        is_bullet=True,
+                        char_count=count_cjk_and_words(clean),
+                    )
+                )
+            continue
+
+        buf.append(stripped)
+
+    flush_buf()
+    return PaperDoc(paragraphs=paragraphs, headings=headings)
+
+
+def load_paper_docx(path: Path) -> PaperDoc:
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    with zipfile.ZipFile(path, "r") as zf:
+        xml_bytes = zf.read("word/document.xml")
+    root = ET.fromstring(xml_bytes)
+    body = root.find("w:body", ns)
+    if body is None:
+        return PaperDoc(paragraphs=[], headings=[])
+
+    def iter_body_paragraphs(elem: ET.Element) -> Iterable[ET.Element]:
+        for child in elem:
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "p":
+                yield child
+            elif tag == "sdt":
+                sdt_content = child.find("w:sdtContent", ns)
+                if sdt_content is not None:
+                    yield from iter_body_paragraphs(sdt_content)
+            # Explicitly skip w:tbl (tables are structured comparisons, not prose)
+
+    paragraphs: list[Paragraph] = []
+    headings: list[Heading] = []
+    heading_stack: list[tuple[int, str, str]] = []
+    current_title = "（未分節）"
+    current_role = "body"
+    para_idx = 0
+
+    def push_heading(level: int, title: str) -> None:
+        nonlocal current_title, current_role
+        while heading_stack and heading_stack[-1][0] >= level:
+            heading_stack.pop()
+        parent_role = heading_stack[-1][2] if heading_stack else "unknown"
+        role = classify_section_role(title, parent_role)
+        heading_stack.append((level, title, role))
+        headings.append(Heading(level=level, title=title, role=role))
+        current_title = title
+        current_role = role
+
+    for p in iter_body_paragraphs(body):
+        texts = [t.text for t in p.findall(".//w:t", ns) if t.text]
+        text = "".join(texts).strip()
+        if not text:
+            continue
+
+        ppr = p.find("w:pPr", ns)
+        style_val = ""
+        has_numpr = False
+        if ppr is not None:
+            pstyle = ppr.find("w:pStyle", ns)
+            if pstyle is not None:
+                style_val = pstyle.attrib.get(f"{{{ns['w']}}}val", "")
+            has_numpr = ppr.find("w:numPr", ns) is not None
+
+        heading_level: int | None = None
+        m_style = re.match(r"^(?:Heading|標題|Title)\s*(\d)?$", style_val, re.IGNORECASE)
+        if m_style:
+            heading_level = int(m_style.group(1)) if m_style.group(1) else 1
+        elif not has_numpr:
+            heading_level = infer_tw_heading_level(text)
+
+        if heading_level is not None and len(text) <= 50:
+            if style_val.lower() == "title" and para_idx == 0 and not heading_stack:
+                current_title = text
+                continue
+            push_heading(heading_level, text)
+            continue
+
+        para_idx += 1
+        paragraphs.append(
+            Paragraph(
+                index=para_idx,
+                section_title=current_title,
+                section_role=current_role,
+                text=text,
+                raw_text=text,
+                is_bullet=has_numpr,
+                char_count=count_cjk_and_words(text),
+            )
+        )
+
+    return PaperDoc(paragraphs=paragraphs, headings=headings)
+
+
+def load_paper(path: Path) -> PaperDoc:
+    suffix = path.suffix.lower()
+    if suffix == ".docx":
+        return load_paper_docx(path)
+    if suffix in {".md", ".markdown", ".txt"}:
+        return load_paper_markdown(path)
+    raise ValueError(f"Unsupported paper format: {suffix} (use .md, .txt, or .docx)")
+
+
+# ---------------------------------------------------------------------------
+# Slide loaders (.pptx, .md, .txt)
+# ---------------------------------------------------------------------------
+
+SLIDE_REFERENCES_RE = re.compile(
+    r"(參考文獻|引用文獻|參考資料|Q\s*&\s*A|敬請指教|感謝聆聽|謝謝指教|Thank\s*You)",
+    re.IGNORECASE,
+)
+SLIDE_OUTLINE_RE = re.compile(
+    r"(大綱|目錄|簡報架構|報告大綱|報告流程|議程|Agenda|Outline)", re.IGNORECASE
+)
+SLIDE_CONCLUSION_RE = re.compile(
+    r"(結論|結語|研究結果|研究發現|核心發現|修法建議|政策建議|實務建議|總結|Conclusion|Findings)",
+    re.IGNORECASE,
+)
+SLIDE_BACKGROUND_RE = re.compile(
+    r"(法制史|立法沿革|制度沿革|歷史沿革|發展歷程|制度演變|沿革|"
+    r"研究背景|研究動機|問題背景|背景介紹|文獻回顧|先行研究|基礎概念|定義與沿革|"
+    r"Background|History|Literature Review)",
+    re.IGNORECASE,
+)
+SLIDE_CORE_RE = re.compile(
+    r"(研究架構|分析架構|論述脈絡|研究設計|問題意識|核心爭點|爭點|"
+    r"實務見解|判決|評析|本文見解|比較法|法理|論證|案例分析|資料分析|實證|討論|檢討|Analysis|Methodology)",
+    re.IGNORECASE,
+)
+
+
+def classify_slide_role(index: int, total: int, title: str, body: str) -> str:
+    if index == 1 and not SLIDE_CORE_RE.search(title) and not SLIDE_BACKGROUND_RE.search(title):
+        return "cover"
+    if SLIDE_REFERENCES_RE.search(title):
+        return "references"
+    if SLIDE_OUTLINE_RE.search(title):
+        return "outline"
+    if SLIDE_CONCLUSION_RE.search(title):
+        return "conclusion"
+    if SLIDE_BACKGROUND_RE.search(title):
+        return "background"
+    if SLIDE_CORE_RE.search(title):
+        return "core"
+    # Fallback using body hints
+    if index == total and SLIDE_REFERENCES_RE.search(body):
+        return "references"
+    if SLIDE_CONCLUSION_RE.search(body[:80]):
+        return "conclusion"
+    if SLIDE_BACKGROUND_RE.search(body[:80]):
+        return "background"
+    return "core"
+
+
+def _resolve_pptx_slide_paths(zf: zipfile.ZipFile) -> list[str]:
+    names = set(zf.namelist())
+    if "ppt/presentation.xml" in names and "ppt/_rels/presentation.xml.rels" in names:
+        p_ns = {
+            "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+            "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        }
+        rel_ns = {"rel": "http://schemas.openxmlformats.org/package/2006/relationships"}
+        rels_root = ET.fromstring(zf.read("ppt/_rels/presentation.xml.rels"))
+        rid_to_target: dict[str, str] = {}
+        for rel in rels_root.findall("rel:Relationship", rel_ns):
+            rid = rel.attrib.get("Id", "")
+            target = rel.attrib.get("Target", "")
+            if rid and target:
+                norm = os.path.normpath(os.path.join("ppt", target)).replace("\\", "/")
+                rid_to_target[rid] = norm
+        pres_root = ET.fromstring(zf.read("ppt/presentation.xml"))
+        ordered: list[str] = []
+        for sld_id in pres_root.findall(".//p:sldIdLst/p:sldId", p_ns):
+            rid = sld_id.attrib.get(f"{{{p_ns['r']}}}id", "")
+            target = rid_to_target.get(rid)
+            if target and target in names:
+                ordered.append(target)
+        if ordered:
+            return ordered
+
+    fallback = [
+        n for n in names if re.match(r"^ppt/slides/slide\d+\.xml$", n)
+    ]
+    fallback.sort(key=lambda s: int(re.search(r"slide(\d+)\.xml$", s).group(1)))  # type: ignore[union-attr]
+    return fallback
+
+
+def load_slides_pptx(path: Path) -> list[Slide]:
+    ns = {
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "rel": "http://schemas.openxmlformats.org/package/2006/relationships",
+    }
+    slides_raw: list[tuple[str, list[str], str]] = []
+    with zipfile.ZipFile(path, "r") as zf:
+        names = set(zf.namelist())
+        slide_paths = _resolve_pptx_slide_paths(zf)
+        for spath in slide_paths:
+            root = ET.fromstring(zf.read(spath))
+            title = ""
+            bullets: list[str] = []
+
+            for sp in root.findall(".//p:sp", ns):
+                ph = sp.find(".//p:nvSpPr/p:nvPr/p:ph", ns)
+                ph_type = ph.attrib.get("type", "") if ph is not None else ""
+                if ph_type in {"sldNum", "dt", "ftr", "hdr"}:
+                    continue
+
+                para_lines: list[str] = []
+                for p in sp.findall(".//p:txBody/a:p", ns):
+                    t_joined = "".join(
+                        t.text for t in p.findall(".//a:t", ns) if t.text
+                    ).strip()
+                    if t_joined:
+                        para_lines.append(t_joined)
+                if not para_lines:
+                    continue
+
+                if ph_type in {"title", "ctrTitle"} and not title:
+                    title = " ".join(para_lines)
+                else:
+                    bullets.extend(para_lines)
+
+            # Also collect table text briefly if present
+            for tc in root.findall(".//a:tc", ns):
+                cell_text = "".join(
+                    t.text for t in tc.findall(".//a:t", ns) if t.text
+                ).strip()
+                if cell_text:
+                    bullets.append(cell_text)
+
+            if not title and bullets:
+                title = bullets.pop(0)
+
+            # Resolve speaker notes via slide .rels
+            notes = ""
+            rel_path = os.path.join(
+                os.path.dirname(spath), "_rels", os.path.basename(spath) + ".rels"
+            ).replace("\\", "/")
+            if rel_path in names:
+                rels_root = ET.fromstring(zf.read(rel_path))
+                for rel in rels_root.findall("rel:Relationship", ns):
+                    rtype = rel.attrib.get("Type", "")
+                    if "notesSlide" in rtype:
+                        target = rel.attrib.get("Target", "")
+                        npath = os.path.normpath(
+                            os.path.join(os.path.dirname(spath), target)
+                        ).replace("\\", "/")
+                        if npath in names:
+                            nroot = ET.fromstring(zf.read(npath))
+                            note_parts: list[str] = []
+                            for nsp in nroot.findall(".//p:sp", ns):
+                                nph = nsp.find(".//p:nvSpPr/p:nvPr/p:ph", ns)
+                                nph_type = nph.attrib.get("type", "") if nph is not None else ""
+                                if nph_type == "sldNum":
+                                    continue
+                                for np in nsp.findall(".//p:txBody/a:p", ns):
+                                    nt = "".join(
+                                        t.text for t in np.findall(".//a:t", ns) if t.text
+                                    ).strip()
+                                    if nt:
+                                        note_parts.append(nt)
+                            notes = "\n".join(note_parts)
+                        break
+
+            slides_raw.append((title, bullets, notes))
+
+    total = len(slides_raw)
+    result: list[Slide] = []
+    for idx, (title, bullets, notes) in enumerate(slides_raw, start=1):
+        body_text = "\n".join(bullets)
+        combined = f"{title}\n{body_text}".strip()
+        role = classify_slide_role(idx, total, title, body_text)
+        result.append(
+            Slide(
+                index=idx,
+                title=title or f"（第 {idx} 頁無標題）",
+                bullets=bullets,
+                body_text=body_text,
+                notes=notes,
+                char_count=count_cjk_and_words(combined),
+                notes_spoken_units=count_spoken_units(notes),
+                role=role,
+            )
+        )
+    return result
+
+
+def load_slides_markdown(path: Path) -> list[Slide]:
+    raw = path.read_text(encoding="utf-8-sig")
+    if re.search(r"^---+\s*$", raw, re.MULTILINE):
+        chunks = [c.strip() for c in re.split(r"^---+\s*$", raw, flags=re.MULTILINE) if c.strip()]
+    else:
+        chunks = [
+            c.strip()
+            for c in re.split(r"(?=^#{1,2}\s+)", raw, flags=re.MULTILINE)
+            if c.strip()
+        ]
+
+    parsed_raw: list[tuple[str, list[str], str]] = []
+    for chunk in chunks:
+        # Extract HTML comment notes <!-- notes: ... -->
+        notes_parts: list[str] = []
+
+        def _grab_comment(m: re.Match[str]) -> str:
+            notes_parts.append(m.group(1).strip())
+            return ""
+
+        chunk = re.sub(
+            r"<!--\s*(?:notes?|講稿|口說重點)[：:]?\s*(.*?)-->",
+            _grab_comment,
+            chunk,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+
+        title = ""
+        bullets: list[str] = []
+        in_notes_block = False
+        for line in chunk.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if re.match(r"^(?:#{2,4}\s*)?(?:\*\*)?(?:講稿|口說重點|備忘稿|Speaker Notes?)(?:\*\*)?[：:]?\s*$", s, re.IGNORECASE):
+                in_notes_block = True
+                continue
+            m_inline_note = re.match(
+                r"^(?:>\s*)?(?:\*\*)?(?:講稿|口說重點|備忘稿|Notes?)(?:\*\*)?[：:]\s*(.+)$",
+                s,
+                re.IGNORECASE,
+            )
+            if m_inline_note:
+                notes_parts.append(strip_markdown_inline(m_inline_note.group(1)))
+                continue
+            if in_notes_block:
+                notes_parts.append(strip_markdown_inline(s.lstrip("> ").strip()))
+                continue
+
+            m_hd = MD_HEADING_RE.match(s)
+            if m_hd and not title:
+                title = strip_markdown_inline(m_hd.group(2))
+                continue
+            m_b = MD_BULLET_RE.match(line)
+            if m_b:
+                bullets.append(strip_markdown_inline(m_b.group(1)))
+            else:
+                bullets.append(strip_markdown_inline(s))
+
+        if not title and bullets:
+            title = bullets.pop(0)
+        parsed_raw.append((title, bullets, "\n".join(notes_parts).strip()))
+
+    total = len(parsed_raw)
+    result: list[Slide] = []
+    for idx, (title, bullets, notes) in enumerate(parsed_raw, start=1):
+        body_text = "\n".join(bullets)
+        combined = f"{title}\n{body_text}".strip()
+        role = classify_slide_role(idx, total, title, body_text)
+        result.append(
+            Slide(
+                index=idx,
+                title=title or f"（第 {idx} 頁無標題）",
+                bullets=bullets,
+                body_text=body_text,
+                notes=notes,
+                char_count=count_cjk_and_words(combined),
+                notes_spoken_units=count_spoken_units(notes),
+                role=role,
+            )
+        )
+    return result
+
+
+def load_slides(path: Path) -> list[Slide]:
+    suffix = path.suffix.lower()
+    if suffix == ".pptx":
+        return load_slides_pptx(path)
+    if suffix in {".md", ".markdown", ".txt"}:
+        return load_slides_markdown(path)
+    raise ValueError(f"Unsupported slides format: {suffix} (use .pptx, .md, or .txt)")
+
+
+# ---------------------------------------------------------------------------
+# Paper audit rules (R1-R4, R6-R8)
+# ---------------------------------------------------------------------------
+
+# R1: Conclusion-first sentence opener (English topic-sentence style in Chinese prose)
+R1_VERDICT_RE = re.compile(
+    r"(未必(?:等於|構成|成立|屬於|適用|意味|代表|等同|必然|當然)|"
+    r"並非(?:單純|必然|當然|等同|僅限|唯一|絕對|毫無)|"
+    r"(?:不|絕非|難謂)(?:等於|代表|意味|構成|等同)|"
+    r"(?:本質|實質|核心|關鍵)上?(?:係|是|在於|並非|乃)|"
+    r"真正(?:的|之)?(?:問題|關鍵|爭點|核心)(?:在於|是)|"
+    r"顯然(?:不|已|具有|無法|不足)|"
+    r"無疑(?:是|構成|屬於)|"
+    r"^(?:換言之|簡言之|總結而言|總之|質言之)[，,])"
+)
+R1_ISSUE_FRAME_RE = re.compile(
+    r"(是否|如何|爭點在於|問題在於|第\d+條|判決|見解|脈絡|探討|檢視|茲分述|以下分述|如下)"
+)
+R1_REASONING_RE = re.compile(
+    r"(因為|係因|理由在於|蓋|觀諸|依據|依.{0,12}第\d+條|判決指出|法院認為|"
+    r"構成要件|要件|乃因|源自|推論|由.{1,10}觀之|細繹|理由係|主因)"
+)
+
+# R2: Paragraph-ending boilerplate hedge / disclaimer
+R2_DISCLAIMER_RE = re.compile(
+    r"(尚不足(?:以)?(?:代表|說明|證明|推論|認定|形成|構成|反映|涵蓋|確立)|"
+    r"仍(?:有待|待|需|須)(?:進一步)?(?:觀察|檢驗|商榷|釐清|累積|發展|探討|研究|實務驗證)|"
+    r"難(?:以)?(?:一概而論|逕予認定|驟下定論|據以推論|代表整體|全面反映)|"
+    r"未必(?:能|可)?(?:全面|完全|直接)?(?:代表|適用|反映|推及|等同)|"
+    r"不可一概而論|"
+    r"仍須視個案(?:情形|情況|事實|具體狀況)?而定|"
+    r"具體(?:仍)?須視個案(?:認定|判斷|情形)|"
+    r"尚非定論|仍有(?:討論|商榷|斟酌)(?:之)?(?:空間|餘地)|非無討論空間|"
+    r"固定(?:的|之)?司法趨勢)"
+)
+R2_HEDGE_OPEN_RE = re.compile(
+    r"^(?:不過|然而|但是|惟|固然|儘管如此|話雖如此|平心而論|"
+    r"值得注意的是|須注意的是|需要指出的是|不可否認的是)[，,、]?"
+)
+R2_CONCRETE_SCOPE_RE = re.compile(
+    r"(第\d+條|\d{2,3}年度.{1,8}字第\d+號|釋字第\d+號|\d{4}年|修法|"
+    r"因.{2,24}(?:故|致|而)|係因|僅及於|限於.{2,16}(?:要件|情形|類型)|射程)"
+)
+
+# R3: Vague comparative / ungrounded differences
+R3_VAGUE_DIFF_RE = re.compile(
+    r"((?:兩國|台[美德日歐中韓]|臺[美德日歐中韓]|我國與.{1,6}|雙方|各國|兩者|二者|中外|英美與大陸法系)"
+    r"(?:的|之)?(?:出發點|立法背景|制度設計|規範邏輯|思維|立場|價值取向|文化脈絡|"
+    r"運作方式|法制環境|國情|法制結構|規範方向|核心理念)"
+    r"(?:有所不同|不同|存在差異|截然不同|各有側重|有所區別|大相逕庭|不盡相同|有所差異)|"
+    r"基於(?:國情|背景|制度|文化|歷史|法制)(?:的)?(?:不同|差異)|"
+    r"(?:各有|各具)(?:其)?(?:優缺點|利弊|特色|側重|考量|千秋)|有利有弊|"
+    r"(?:存在|具有|產生|造成|帶來)一定(?:程度)?(?:的|之)?(?:差異|影響|效果|衝擊|關聯|風險|限制)|"
+    r"在(?:某種程度|一定程度|某種意義)上)"
+)
+R3_PAIRED_CONTRAST_RE = re.compile(
+    r"(前者.{2,40}後者|相較於|反觀|相較之下|我國採.{2,30}(?:而|反觀)|"
+    r"不同於.{1,15}(?:採|以|將))"
+)
+R3_CONCRETE_ANCHOR_RE = re.compile(
+    r"(第\d+條|構成要件|保護法益|舉證責任|主管機關|審查標準|法定刑|程序要件|"
+    r"賠償範圍|監理機制|授權依據|處罰範圍|義務|門檻|指標|\d+(?:\.\d+)?%)"
+)
+
+# R4: Authority stacking & missing own legal analysis
+R4_AUTHORITY_RE = re.compile(
+    r"(?:(?:最高法院|最高行政法院|臺灣高等法院|高等法院|地方法院|憲法法庭|智慧財產及商業法院|懲戒法院)?"
+    r"\d{2,3}年度.{1,8}字第\d+號(?:判決|裁定)?|"
+    r"(?:司法院)?釋字第\d+號(?:解釋)?|"
+    r"憲判字第\d+號|"
+    r"大法庭(?:裁定)?|"
+    r"法律座談會(?:研討結果|意見)?|"
+    r"(?:民事|刑事)庭會議決議|庭長法官聯席會議決議|"
+    r"(?:金管會|法務部|財政部|經濟部|內政部|行政院).{0,10}(?:函釋|令|函))"
+)
+R4_ANALYSIS_RE = re.compile(
+    r"(本文(?:認為|以為|主張|肯認|贊同|反對|質疑|採|擬採|評析|觀察|認為應|認為此)|"
+    r"筆者(?:認為|以為|主張)|管見|本文見解|"
+    r"值得商榷|有待商榷|未盡周延|論證(?:上)?(?:有|存|略嫌|欠缺|漏洞|矛盾|跳躍)|"
+    r"忽略(?:了)?|混淆(?:了)?|過度擴張|失之過寬|失之過嚴|架空|背離|"
+    r"違反.{1,12}原則|欠缺(?:說理|明確標準|正當性)|"
+    r"細繹(?:該|本|上開)?(?:判決|理由|見解)|深入檢視|反面推論|"
+    r"若採此(?:說|見解)|恐(?:將)?導致|將衍生|相較於(?:此|前說|實務)|評析)"
+)
+R4_SUMMARY_RE = re.compile(
+    r"(實務見解(?:認為|指出|多採)|學說(?:上有|分為|見解)|肯定說|否定說|折衷說|"
+    r"甲說|乙說|丙說|依.{1,14}第\d+條規定|判決(?:指出|認為|意旨)|座談會(?:意見|認為|決議)|"
+    r"多數說|少數說)"
+)
+
+# R6: Research limitations appearing in Conclusion
+R6_LIMITATION_RE = re.compile(
+    r"(研究限制|(?:本文|本報告|本研究)(?:之|的)?限制|研究範圍(?:之|的)?限制|"
+    r"(?:受)?限於(?:篇幅|時間|資料|語言|能力|樣本|研究範圍|研究條件)|"
+    r"(?:本文|本報告|本研究).{0,14}(?:未能|無法|尚難)(?:納入|涵蓋|深入探討|觸及|全面檢視|完整分析)|"
+    r"(?:未來|後續)研究.{0,14}(?:限制|補足|彌補|克服|有待進一步|深入探討))"
+)
+R6_INTRO_SCOPE_RE = re.compile(r"(研究範圍|研究限制|本文範圍|研究方法|研究界限)")
+
+# R7: Foreign-language translation verifiability & comparative-law rationale
+JURISDICTION_SPECS: list[tuple[str, set[str], re.Pattern[str], re.Pattern[str], bool]] = [
+    # (label, acceptable_langs, mention_re, original_anchor_re, is_outlier)
+    (
+        "德國法",
+        {"de"},
+        re.compile(r"(德國法|德國刑法|德國民法|德國銀行法|德國基本法|德國聯邦|德國實務|德國學說|\bBGB\b|\bStGB\b|\bKWG\b|\bBGH\b|\bBVerfG\b)"),
+        re.compile(r"(\b(?:BGB|StGB|KWG|GG|BGH|BVerfG|Abs\.|Rn\.|NJW|JZ|ZAG)\b|§\s*\d+)"),
+        False,
+    ),
+    (
+        "日本法",
+        {"ja"},
+        re.compile(r"(日本法|日本刑法|日本民法|日本銀行法|日本實務|日本學說|日本最高裁判所|日本資金決濟法)"),
+        re.compile(r"(最高裁|判時|判タ|民集|刑集|[\u3040-\u30ff]{2,})"),
+        False,
+    ),
+    (
+        "法國法",
+        {"fr"},
+        re.compile(r"(法國法|法國刑法|法國民法|法國憲法委員會|Cour de cassation)"),
+        re.compile(r"\b(?:Code civil|Code pénal|Cour de cassation|Conseil constitutionnel|art\.)\b"),
+        False,
+    ),
+    (
+        "韓國法",
+        {"ko"},
+        re.compile(r"(韓國法|南韓法|韓國刑法|韓國民法|韓國憲法法院|韓國實務)"),
+        re.compile(r"([\uac00-\ud7a3]{2,}|대법원|헌법재판소)"),
+        False,
+    ),
+    (
+        "瑞士法",
+        {"de", "fr"},
+        re.compile(r"(瑞士法|瑞士民法|瑞士債務法|瑞士刑法)"),
+        re.compile(r"\b(?:ZGB|OR|StGB|BGE|Art\.)\b"),
+        False,
+    ),
+    (
+        "英美／歐盟法",
+        {"en"},
+        re.compile(r"(美國法|英國法|美國聯邦|英國普通法|歐盟法|歐盟指令|歐盟規則)"),
+        re.compile(r"\b(?:U\.S\.C\.|U\.S\.|F\.\d+d|Act|Directive|Regulation|GDPR|PSD2|v\.)\b"),
+        False,
+    ),
+]
+R7_OUTLIER_RE = re.compile(
+    r"(奈及利亞|尼日利亞|肯亞|南非|巴西|阿根廷|墨西哥|俄羅斯|土耳其|伊朗|印尼|越南|泰國|印度|沙烏地|巴基斯坦)"
+    r"(?:法|刑法|民法|憲法|法院|法制|制度|規範|立法|實務|銀行法|條文)"
+)
+R7_SECONDARY_RE = re.compile(r"(轉引自|參見.{1,16}(?:著|撰|譯)|國內文獻|中文文獻|二手文獻)")
+R7_RATIONALE_RE = re.compile(
+    r"(選取.{0,14}(?:作為)?比較|選擇.{0,14}(?:法制|作為比較|之理由)|"
+    r"比較(?:法|對象).{0,14}(?:選樣|選定|理由|原因)|"
+    r"法制繼受|繼受脈絡|立法例之選定|之所以(?:選擇|參考|比較))"
+)
+
+# R8: Taiwan academic AI slop, Mainland slips, legal precision traps & bullet-essay format
+R8_MAINLAND_TERMS: dict[str, str] = {
+    "司法實踐": "司法實務",
+    "裁判文書": "裁判書",
+    "域外法": "外國法／比較法",
+    "頂層設計": "整體制度架構／上位規範設計",
+    "抓手": "政策工具／切入機制",
+    "賦能": "強化／授予能力",
+    "倒逼": "迫使／促使",
+    "底層邏輯": "核心法理／基本原則",
+    "高質量": "高品質",
+    "系統性重構": "全面檢討修正",
+    "民事起訴書": "民事起訴狀（台灣民事當事人遞交法院應稱起訴狀；檢察官刑事方稱起訴書）",
+    "罰款": "依法律性質精確區分：刑事「罰金」、行政「罰鍰」或契約「違約金」",
+}
+R8_CLICHE_PAIR_RE = re.compile(r"(不僅.{1,30}(?:更|也|還)是|不是.{1,25}而是)")
+R8_CLICHE_FILLER_RE = re.compile(r"(值得注意的是|不可否認的是|顯而易見的是|綜上所述|總而言之)")
+R8_CLICHE_OPENER_RE = re.compile(r"^(在.{1,18}的背景下|從.{1,18}的角度來看|隨著.{1,18}的發展)")
+R8_HEADING_COLON_RE = re.compile(r"(：|(?<!\d)(?<!https)(?<!http):(?!\d)(?!//))")
+
+
+def audit_paper(
+    doc: PaperDoc,
+    readable_langs: set[str],
+    ignored_rules: set[str],
+) -> tuple[list[Finding], dict[str, object]]:
+    paragraphs = doc.paragraphs
+    headings = doc.headings
+    findings: list[Finding] = []
+
+    def add(f: Finding) -> None:
+        if f.rule_id in ignored_rules or f.rule_id[:2] in ignored_rules:
+            return
+        findings.append(f)
+
+    body_paras = [p for p in paragraphs if p.section_role == "body"]
+    intro_paras = [p for p in paragraphs if p.section_role == "intro"]
+    conclusion_paras = [p for p in paragraphs if p.section_role == "conclusion"]
+    non_ref_paras = [p for p in paragraphs if p.section_role != "references"]
+
+    # Track R4 & R8 aggregate counts
+    summary_para_count = 0
+    analysis_para_count = 0
+    cliche_pair_hits = 0
+    cliche_filler_hits = 0
+    cliche_opener_hits = 0
+    bold_lead_hits = 0
+    body_bullet_count = 0
+
+    # --- Per-paragraph checks ---
+    for idx, p in enumerate(paragraphs):
+        if p.section_role == "references":
+            continue
+        loc = f"{p.section_title} > 第{p.index}段"
+        sentences = split_sentences(p.text)
+
+        # R1: Conclusion-first sentence opener (body prose only)
+        if p.section_role == "body" and not p.is_bullet and len(sentences) >= 2 and p.char_count >= 25:
+            first_sent = sentences[0]
+            rest_text = "".join(sentences[1:])
+            first_len = count_cjk_and_words(first_sent)
+            if first_len <= 32 and R1_VERDICT_RE.search(first_sent) and not R1_ISSUE_FRAME_RE.search(first_sent):
+                has_reasoning = bool(R1_REASONING_RE.search(rest_text))
+                extra = "，且後文亦欠缺明確推論依據" if not has_reasoning else ""
+                add(
+                    Finding(
+                        rule_id="R1A",
+                        severity="BLOCK",
+                        location=loc,
+                        message=f"句首直接下結論（英文開門見山 AI 語法）{extra}",
+                        excerpt=trim_excerpt(first_sent),
+                        fix="改為中文層遞／歸納論述：先交代爭點、條文或實務脈絡，展開推論理由後再於段中或段末歸結判斷。",
+                    )
+                )
+            elif (
+                len(sentences) >= 3
+                and 5 <= first_len <= 18
+                and first_sent.endswith("。")
+                and "，" not in first_sent
+                and not R1_ISSUE_FRAME_RE.search(first_sent)
+            ):
+                add(
+                    Finding(
+                        rule_id="R1B",
+                        severity="WARN",
+                        location=loc,
+                        message="段首為極短斷言句（疑似英文 Topic Sentence 直譯）",
+                        excerpt=trim_excerpt(first_sent),
+                        fix="確認是否過於突兀；如屬論點宣示，建議補上脈絡承接或移至理由推論之後。",
+                    )
+                )
+
+        # R2: Paragraph-ending boilerplate disclaimer / hedge
+        if not p.is_bullet and len(sentences) >= 2:
+            last_sent = sentences[-1]
+            if R2_DISCLAIMER_RE.search(last_sent):
+                has_concrete = bool(R2_CONCRETE_SCOPE_RE.search(last_sent))
+                if not has_concrete:
+                    add(
+                        Finding(
+                            rule_id="R2A",
+                            severity="BLOCK",
+                            location=loc,
+                            message="段末使用制式保留語句（免責條款式 AI 語法），未交代保留理由或適用範圍",
+                            excerpt=trim_excerpt(last_sent),
+                            fix="刪除泛泛免責句；若確有限界，須具體寫明該結論僅適用於何項要件、法條或案件事實及其理由。",
+                        )
+                    )
+                elif R2_HEDGE_OPEN_RE.search(last_sent):
+                    add(
+                        Finding(
+                            rule_id="R2B",
+                            severity="WARN",
+                            location=loc,
+                            message="段末出現轉折保留語句，請確認非機械式免責聲明",
+                            excerpt=trim_excerpt(last_sent),
+                            fix="檢視此保留是否與前文論證有機整合，而非在正面論述後硬加的防禦句。",
+                        )
+                    )
+
+        # R3: Vague comparative / ungrounded differences
+        m_vague = R3_VAGUE_DIFF_RE.search(p.text)
+        if m_vague:
+            has_contrast = bool(R3_PAIRED_CONTRAST_RE.search(p.text))
+            has_anchor = bool(R3_CONCRETE_ANCHOR_RE.search(p.text))
+            if not (has_contrast and has_anchor):
+                add(
+                    Finding(
+                        rule_id="R3A",
+                        severity="BLOCK",
+                        location=loc,
+                        message=f"用語籠統（「{m_vague.group(0)}」），未於同段具體交代構成要件、規範標準或制度差異",
+                        excerpt=trim_excerpt(p.text),
+                        fix="改寫為具體對照：明確列出兩者在保護法益、構成要件、主管機關、舉證責任或救濟門檻上的差異點。",
+                    )
+                )
+            else:
+                add(
+                    Finding(
+                        rule_id="R3B",
+                        severity="WARN",
+                        location=loc,
+                        message=f"含籠統概括詞（「{m_vague.group(0)}」），建議直接以具體差異軸線取代",
+                        excerpt=trim_excerpt(m_vague.group(0)),
+                        fix="刪去空泛標籤，直接點出核心差異面向。",
+                    )
+                )
+
+        # R4: Body authority stacking & analysis density
+        if p.section_role == "body":
+            authorities = R4_AUTHORITY_RE.findall(p.text)
+            has_analysis = bool(R4_ANALYSIS_RE.search(p.text))
+            has_summary = bool(R4_SUMMARY_RE.search(p.text))
+            if has_analysis:
+                analysis_para_count += 1
+            if has_summary or authorities:
+                summary_para_count += 1
+
+            if len(authorities) >= 3 and (p.char_count / len(authorities) < 110 or not has_analysis):
+                add(
+                    Finding(
+                        rule_id="R4A",
+                        severity="BLOCK",
+                        location=loc,
+                        message=f"單段並列 {len(authorities)} 項判決／座談會／函釋，屬蜻蜓點水式彙整且缺乏深入評析",
+                        excerpt=trim_excerpt(p.text),
+                        fix="改為精選 1–2 件關鍵代表判決，先說明案情爭點與法院推論理由，再提出本文自己的法律評析與立場。",
+                    )
+                )
+
+            # R4B: Unresolved school-of-thought listing (肯定說/否定說 or 甲說/乙說)
+            lists_schools = (
+                ("肯定說" in p.text and "否定說" in p.text)
+                or ("甲說" in p.text and "乙說" in p.text)
+            )
+            if lists_schools:
+                next_has_analysis = (
+                    idx + 1 < len(paragraphs)
+                    and paragraphs[idx + 1].section_role == "body"
+                    and bool(R4_ANALYSIS_RE.search(paragraphs[idx + 1].text))
+                )
+                if not has_analysis and not next_has_analysis:
+                    add(
+                        Finding(
+                            rule_id="R4B",
+                            severity="BLOCK",
+                            location=loc,
+                            message="僅並列各家學說／實務見解（肯定說／否定說或甲說／乙說），缺少本文立場與說理評析",
+                            excerpt=trim_excerpt(p.text),
+                            fix="於本段或緊接段落明確表態本文採何見解，並指出不採他說的法理缺陷或實務後果。",
+                        )
+                    )
+
+            # R8 aggregates in body
+            if p.is_bullet:
+                body_bullet_count += 1
+            if BOLD_LEAD_IN_RE.match(p.raw_text):
+                bold_lead_hits += 1
+            cliche_pair_hits += len(R8_CLICHE_PAIR_RE.findall(p.text))
+            cliche_filler_hits += len(R8_CLICHE_FILLER_RE.findall(p.text))
+            if R8_CLICHE_OPENER_RE.match(p.text):
+                cliche_opener_hits += 1
+
+        # R6: Research limitations in conclusion
+        if p.section_role == "conclusion":
+            m_lim = R6_LIMITATION_RE.search(p.text)
+            if m_lim:
+                add(
+                    Finding(
+                        rule_id="R6A",
+                        severity="BLOCK",
+                        location=loc,
+                        message=f"結論出現研究限制語句（「{m_lim.group(0)}」），典型 AI 結尾誤區",
+                        excerpt=trim_excerpt(p.text),
+                        fix="將研究範圍與限制移至「緒論／研究方法與範圍」交代；結論應聚焦回應問題意識、收束核心論證與具體建議。",
+                    )
+                )
+
+        # R8A: Mainland China legal/academic slips & Taiwan legal precision traps
+        for bad_term, tw_term in R8_MAINLAND_TERMS.items():
+            if bad_term in p.text:
+                add(
+                    Finding(
+                        rule_id="R8A",
+                        severity="WARN",
+                        location=loc,
+                        message=f"用語須校準：「{bad_term}」（陸詞或未區分台灣法律精確術語）",
+                        excerpt=trim_excerpt(p.text),
+                        fix=f"建議調整為：{tw_term}。",
+                    )
+                )
+
+    # Check conclusion section titles themselves for R6A (e.g., heading "二、研究限制")
+    seen_concl_titles: set[str] = set()
+    for p in conclusion_paras:
+        if p.section_title not in seen_concl_titles and R6_LIMITATION_RE.search(p.section_title):
+            seen_concl_titles.add(p.section_title)
+            add(
+                Finding(
+                    rule_id="R6A",
+                    severity="BLOCK",
+                    location=f"結論子節「{p.section_title}」",
+                    message="結論章節下設「研究限制」小節，研究限制應於緒論處理完畢",
+                    excerpt=p.section_title,
+                    fix="將整個研究限制小節移回緒論（研究範圍與限制），結論不得再檢討研究限制。",
+                )
+            )
+
+    # R6B: If R6A fired and intro has no scope/limitations section, add pointer
+    if any(f.rule_id == "R6A" for f in findings):
+        intro_text = "\n".join(p.section_title + " " + p.text for p in intro_paras)
+        if not R6_INTRO_SCOPE_RE.search(intro_text):
+            add(
+                Finding(
+                    rule_id="R6B",
+                    severity="WARN",
+                    location="緒論",
+                    message="緒論尚未見「研究範圍與限制」交代，請將結論中的研究限制整併回緒論",
+                    excerpt="（緒論未偵測到研究範圍／研究限制）",
+                    fix="於緒論增設「研究範圍與限制」小節一次交代完畢。",
+                )
+            )
+
+    # R4C: Document-level analytical density gate
+    if len(body_paras) >= 4:
+        if summary_para_count >= 2 and analysis_para_count == 0:
+            add(
+                Finding(
+                    rule_id="R4C",
+                    severity="BLOCK",
+                    location="全文本文",
+                    message=f"本文共 {len(body_paras)} 段（含 {summary_para_count} 段法條／實務／學說整理），但完全未見作者自行評析",
+                    excerpt="（全文欠缺「本文認為／評析／論證批判」等作者分析段落）",
+                    fix="刪減單純資料彙整比例，針對核心爭點與重要裁判逐一加入本文之規範評析與立場證立。",
+                )
+            )
+        elif summary_para_count >= 4 and (analysis_para_count / len(body_paras)) < 0.20:
+            add(
+                Finding(
+                    rule_id="R4C",
+                    severity="WARN",
+                    location="全文本文",
+                    message=f"本文分析段落比例偏低（{analysis_para_count}/{len(body_paras)} 段，{analysis_para_count/len(body_paras):.0%}）",
+                    excerpt="（資料整理段落遠多於作者獨立分析段落）",
+                    fix="提高關鍵裁判與法條的深度評析比重，避免全文淪為資料彙整。",
+                )
+            )
+
+    # R7: Foreign-language verifiability & comparative-law selection rationale
+    # Exclude explicit out-of-scope disclaimers (e.g., "本文未納入日本法") so scope declarations do not false-positive
+    exclusion_clause_re = re.compile(
+        r"(?:未能|未|不|無從|難以|排除|不予)(?:納入|探討|討論|涵蓋|涉及|分析|比較)[^。！？；]{0,28}|"
+        r"[^。！？；]{0,28}(?:非屬本文|不在本文|暫不討論|從略|不予討論)"
+    )
+    full_non_ref_text = "\n".join(p.section_title + "\n" + p.text for p in non_ref_paras)
+    r7_scannable_text = exclusion_clause_re.sub("", full_non_ref_text)
+    has_comp_rationale = bool(R7_RATIONALE_RE.search(full_non_ref_text))
+
+    for label, req_langs, mention_re, anchor_re, _ in JURISDICTION_SPECS:
+        matches = list(mention_re.finditer(r7_scannable_text))
+        if not matches:
+            continue
+        mention_count = len(matches)
+        can_read = bool(readable_langs.intersection(req_langs))
+        has_secondary_attr = bool(R7_SECONDARY_RE.search(r7_scannable_text))
+        has_orig_anchor = bool(anchor_re.search(r7_scannable_text))
+
+        if not can_read:
+            if mention_count == 1 and has_secondary_attr:
+                add(
+                    Finding(
+                        rule_id="R7A",
+                        severity="WARN",
+                        location=f"比較法（{label}）",
+                        message=f"提及 {label}（需求語言：{'/'.join(sorted(req_langs))}），目前設定可閱讀語言為 {','.join(sorted(readable_langs))}",
+                        excerpt=trim_excerpt(matches[0].group(0)),
+                        fix="請確認係明確轉引自經查核之中文／英文二手文獻，勿以 AI 直接翻譯無法核對之原文文獻。",
+                    )
+                )
+            else:
+                add(
+                    Finding(
+                        rule_id="R7A",
+                        severity="BLOCK",
+                        location=f"比較法（{label}）",
+                        message=f"分析 {label}（出現 {mention_count} 次，需能閱讀 {'/'.join(sorted(req_langs))} 原文），但未列於可核對語言（{','.join(sorted(readable_langs))}）",
+                        excerpt=trim_excerpt(matches[0].group(0)),
+                        fix=f"AI 翻譯僅限於你能讀懂原文並回頭核對之語言。若具 {'/'.join(sorted(req_langs))} 閱讀能力並已核對原文，請以 --readable-langs 加入該語言；否則請刪去直接外法翻譯，或改為明確標註轉引之可信中文／英文文獻。",
+                    )
+                )
+
+        if mention_count >= 3 and not has_comp_rationale:
+            add(
+                Finding(
+                    rule_id="R7B",
+                    severity="WARN",
+                    location=f"比較法（{label}）",
+                    message=f"多次援引 {label}（{mention_count} 次），但未見比較法選樣理由說明",
+                    excerpt=trim_excerpt(matches[0].group(0)),
+                    fix="於緒論或比較法章首交代為何選取該國法制（如法制繼受脈絡、規範模式對照價值）。",
+                )
+            )
+
+        if mention_count >= 3 and not has_orig_anchor:
+            add(
+                Finding(
+                    rule_id="R7C",
+                    severity="WARN",
+                    location=f"比較法（{label}）",
+                    message=f"篇幅涉及 {label}（{mention_count} 次）卻未見任何原文條文／判例／術語錨點",
+                    excerpt=trim_excerpt(matches[0].group(0)),
+                    fix="補註關鍵原文條文、裁判字號或原文專有名詞並逐一核對原始文獻，避免 AI 二手編造。",
+                )
+            )
+
+    # Outlier comparative-law jurisdictions requiring explicit selection rationale
+    outlier_matches = list(R7_OUTLIER_RE.finditer(r7_scannable_text))
+    if outlier_matches:
+        sample = outlier_matches[0].group(0)
+        if not has_comp_rationale:
+            add(
+                Finding(
+                    rule_id="R7B",
+                    severity="BLOCK",
+                    location=f"比較法選樣（{sample}）",
+                    message=f"出現非常規比較法樣本「{sample}」，且全文未交代選樣正當性與原文查證來源",
+                    excerpt=sample,
+                    fix="立即核查是否為 AI 亂找之離題比較法；若確有研究必要，須明述選樣理由並確認已核對官方原文法源。",
+                )
+            )
+        else:
+            add(
+                Finding(
+                    rule_id="R7B",
+                    severity="WARN",
+                    location=f"比較法選樣（{sample}）",
+                    message=f"引用非常規比較法樣本「{sample}」，請再次確認選樣正當性與一手原文真確性",
+                    excerpt=sample,
+                    fix="確認非 AI 搜尋湊數，並可於口頭報告時清楚回答為何選此國家。",
+                )
+            )
+
+    # R8B: Rhetorical AI cliché frequency
+    if cliche_pair_hits >= 3:
+        add(
+            Finding(
+                rule_id="R8B",
+                severity="WARN",
+                location="全文本文",
+                message=f"「不僅……更是……／不是……而是……」AI 對仗句式過密（共 {cliche_pair_hits} 次）",
+                excerpt=f"累計 {cliche_pair_hits} 次",
+                fix="改為直接陳述核心論點，避免重複套用英文轉譯對仗模板。",
+            )
+        )
+    if cliche_filler_hits >= 3:
+        add(
+            Finding(
+                rule_id="R8B",
+                severity="WARN",
+                location="全文本文",
+                message=f"「值得注意的是／不可否認的是／綜上所述」等 AI 過渡套語過密（共 {cliche_filler_hits} 次）",
+                excerpt=f"累計 {cliche_filler_hits} 次",
+                fix="刪除空洞發語詞，直接以法律邏輯與事實因果承接。",
+            )
+        )
+    if cliche_opener_hits >= 3:
+        add(
+            Finding(
+                rule_id="R8B",
+                severity="WARN",
+                location="全文本文",
+                message=f"多段以「在……背景下／從……角度來看／隨著……發展」機械起段（共 {cliche_opener_hits} 次）",
+                excerpt=f"累計 {cliche_opener_hits} 次",
+                fix="改由具體條文、實務爭議或前段推論自然銜接。",
+            )
+        )
+
+    # R8C: Bullet-list essay syndrome
+    if body_paras:
+        bullet_ratio = body_bullet_count / len(body_paras)
+        if bold_lead_hits >= 4 or (body_bullet_count >= 6 and bullet_ratio > 0.40):
+            add(
+                Finding(
+                    rule_id="R8C",
+                    severity="BLOCK",
+                    location="全文本文",
+                    message=f"本文高度條列化／簡報化（條列段 {body_bullet_count}/{len(body_paras)}，粗體標籤起句 {bold_lead_hits} 處）",
+                    excerpt="（疑似直接輸出 AI 條列大綱而非連貫論述文）",
+                    fix="將條列與「**標籤：**」改寫為連貫完整的學術論述段落，僅於法定要件列舉處保留精簡標號。",
+                )
+            )
+        elif bold_lead_hits >= 2 or (body_bullet_count >= 4 and bullet_ratio > 0.25):
+            add(
+                Finding(
+                    rule_id="R8C",
+                    severity="WARN",
+                    location="全文本文",
+                    message=f"本文含較多條列或粗體標籤句（條列 {body_bullet_count} 段，粗體標籤 {bold_lead_hits} 處）",
+                    excerpt="（請確認未以條列替代論證）",
+                    fix="將可合併的條列點轉為有因果銜接的完整段落。",
+                )
+            )
+
+    # R8D: Colon in chapter/section headings (notorious AI "Title: Subtitle" habit in Chinese papers)
+    for h in headings:
+        if h.role == "references":
+            continue
+        if R8_HEADING_COLON_RE.search(h.title):
+            add(
+                Finding(
+                    rule_id="R8D",
+                    severity="BLOCK",
+                    location=f"章節標題「{h.title}」",
+                    message="章節標題出現冒號（英文 Title: Subtitle 直譯習慣，極高辨識度 AI 標題特徵）",
+                    excerpt=h.title,
+                    fix="台灣法律／社科學術章節標題不使用冒號；請改寫為完整名詞短語，或於必要副標處改用破折號「──」。",
+                )
+            )
+
+    stats = {
+        "total_paragraphs": len(paragraphs),
+        "total_headings": len(headings),
+        "intro_paragraphs": len(intro_paras),
+        "body_paragraphs": len(body_paras),
+        "conclusion_paragraphs": len(conclusion_paras),
+        "summary_or_authority_paragraphs": summary_para_count,
+        "analysis_paragraphs": analysis_para_count,
+        "readable_langs": sorted(readable_langs),
+    }
+    return findings, stats
+
+
+# ---------------------------------------------------------------------------
+# Slide audit rules (R5)
+# ---------------------------------------------------------------------------
+
+R5_BUZZWORD_TITLE_RE = re.compile(
+    r"(張力|框架|視角|維度|路徑|脈絡|反思|展望|賦能|生態系).{0,6}(與|下的|之).{0,8}"
+    r"(張力|框架|視角|維度|路徑|脈絡|反思|展望|賦能|治理|實踐|演進|重構)"
+)
+R5_ARCH_KEYWORD_RE = re.compile(r"(架構|脈絡|大綱|目錄|流程|研究設計|問題意識)")
+
+
+def _extract_prose_shingles(paragraphs: Sequence[Paragraph], size: int = 22) -> set[str]:
+    shingles: set[str] = set()
+    for p in paragraphs:
+        if p.section_role == "references":
+            continue
+        compact = re.sub(r"[\s，。、；：！？「」『』（）()\[\]《》—\-]", "", p.text)
+        if len(compact) < size:
+            continue
+        for i in range(0, len(compact) - size + 1):
+            shingles.add(compact[i : i + size])
+    return shingles
+
+
+def audit_slides(
+    slides: list[Slide],
+    minutes: int,
+    paper_paragraphs: list[Paragraph] | None,
+    ignored_rules: set[str],
+) -> tuple[list[Finding], dict[str, object]]:
+    findings: list[Finding] = []
+
+    def add(f: Finding) -> None:
+        if f.rule_id in ignored_rules or f.rule_id[:2] in ignored_rules:
+            return
+        findings.append(f)
+
+    if not slides:
+        add(
+            Finding(
+                rule_id="R5D",
+                severity="BLOCK",
+                location="簡報全檔",
+                message="未解析到任何投影片頁面",
+                excerpt="0 slides",
+                fix="確認檔案格式為有效的 .pptx 或以 --- / ## 分頁之 Markdown 簡報。",
+            )
+        )
+        return findings, {"total_slides": 0}
+
+    content_slides = [s for s in slides if s.role not in {"cover", "outline", "references"}]
+    bg_slides = [s for s in content_slides if s.role == "background"]
+    core_slides = [s for s in content_slides if s.role == "core"]
+    concl_slides = [s for s in content_slides if s.role == "conclusion"]
+
+    paper_shingles = _extract_prose_shingles(paper_paragraphs) if paper_paragraphs else set()
+    slides_with_notes = 0
+    total_notes_units = 0
+
+    for s in slides:
+        loc = f"投影片 #{s.index}（{trim_excerpt(s.title, 24)}）"
+        if s.notes:
+            slides_with_notes += 1
+            total_notes_units += s.notes_spoken_units
+
+        if s.role in {"cover", "references"}:
+            continue
+
+        # R5A: Wall of text / full-prose dump on slide
+        long_bullets = [b for b in s.bullets if count_cjk_and_words(b) > 45]
+        if s.char_count > 160 or len(s.bullets) > 7 or len(long_bullets) >= 2:
+            reasons: list[str] = []
+            if s.char_count > 160:
+                reasons.append(f"單頁 {s.char_count} 字（上限 160）")
+            if len(s.bullets) > 7:
+                reasons.append(f"共 {len(s.bullets)} 點（上限 7）")
+            if len(long_bullets) >= 2:
+                reasons.append(f"{len(long_bullets)} 條逾 45 字長句")
+            add(
+                Finding(
+                    rule_id="R5A",
+                    severity="BLOCK",
+                    location=loc,
+                    message=f"投影片文字過密（{'；'.join(reasons)}），疑似直接塞入報告正文",
+                    excerpt=trim_excerpt(long_bullets[0] if long_bullets else s.body_text),
+                    fix="每頁濃縮為 3–5 條關鍵詞／短句（每條 ≤ 25 字），詳細論述移入口頭講解或備忘稿。",
+                )
+            )
+        elif s.char_count > 120 or len(long_bullets) == 1:
+            add(
+                Finding(
+                    rule_id="R5A",
+                    severity="WARN",
+                    location=loc,
+                    message=f"投影片略偏擁擠（{s.char_count} 字），上台易淪為照念投影片",
+                    excerpt=trim_excerpt(long_bullets[0] if long_bullets else s.body_text),
+                    fix="精簡為關鍵爭點詞與因果箭頭，保留口頭發揮空間。",
+                )
+            )
+
+        # R5B: Verbatim copy-paste from paper (when --paper supplied)
+        if paper_shingles:
+            compact_slide = re.sub(r"[\s，。、；：！？「」『』（）()\[\]《》—\-]", "", s.body_text)
+            matched_chunks = 0
+            for i in range(0, max(0, len(compact_slide) - 22 + 1), 6):
+                if compact_slide[i : i + 22] in paper_shingles:
+                    matched_chunks += 1
+            if matched_chunks >= 2:
+                add(
+                    Finding(
+                        rule_id="R5B",
+                        severity="BLOCK",
+                        location=loc,
+                        message=f"偵測到直接複製報告原文長句（命中 {matched_chunks} 處 ≥22 字連續片段）",
+                        excerpt=trim_excerpt(s.body_text),
+                        fix="禁止將整份報告丟給 AI 直接轉成簡報！請先由作者人工節錄重點，再改寫為口語結構化要點。",
+                    )
+                )
+
+        # R5F: Abstract AI-buzzword slide title
+        if R5_BUZZWORD_TITLE_RE.search(s.title):
+            add(
+                Finding(
+                    rule_id="R5F",
+                    severity="WARN",
+                    location=loc,
+                    message="投影片標題為抽象 AI 術語拼貼，聽眾與講者不易一眼辨識本頁重點",
+                    excerpt=s.title,
+                    fix="改用直白問題或主張作為標題（例：「為何平台演算法派單仍構成從屬性？」）。",
+                )
+            )
+
+    # R5C: Speaker notes / comprehension self-check & spoken time budget
+    if content_slides:
+        notes_coverage = slides_with_notes / len(slides)
+        if notes_coverage < 0.50:
+            add(
+                Finding(
+                    rule_id="R5C",
+                    severity="WARN",
+                    location="簡報備忘稿",
+                    message=f"僅 {slides_with_notes}/{len(slides)} 頁含口說重點／備忘稿，缺乏講者自行消化之跡象",
+                    excerpt="（建議每頁標註 2–3 句口頭轉折與預計分鐘數）",
+                    fix="請作者親手為每頁補上簡短口說提詞與計時分配，確認上台前完全理解每頁內容。",
+                )
+            )
+        max_spoken = minutes * 240
+        if total_notes_units > max_spoken:
+            est_min = total_notes_units / 210.0
+            add(
+                Finding(
+                    rule_id="R5D",
+                    severity="BLOCK",
+                    location="簡報備忘稿時間預算",
+                    message=f"講稿總字量約 {total_notes_units} 音節單位（預估 {est_min:.1f} 分鐘），超過 {minutes} 分鐘報告上限（建議 ≤ {max_spoken} 字）",
+                    excerpt=f"預估 {est_min:.1f} 分鐘 > 上限 {minutes} 分鐘",
+                    fix="大刀刪減背景與細節，以每分鐘 180–210 字重算並在家開計時器演練至少一次。",
+                )
+            )
+
+    # R5D: Slide count vs time budget
+    max_content_block = max(6, int(minutes * 1.2))
+    max_content_warn = max(5, int(minutes * 0.95))
+    if len(content_slides) > max_content_block:
+        sec_per_slide = (minutes * 60) / len(content_slides)
+        add(
+            Finding(
+                rule_id="R5D",
+                severity="BLOCK",
+                location="簡報總頁數",
+                message=f"實質內容頁達 {len(content_slides)} 頁（{minutes} 分鐘內平均每頁僅 {sec_per_slide:.0f} 秒），極高機率超時講不完",
+                excerpt=f"{len(content_slides)} 頁內容 / {minutes} 分鐘",
+                fix=f"將 {minutes} 分鐘報告之實質內容頁精簡至 {max(8, int(minutes * 0.6))}–{max_content_warn} 頁，聚焦架構、核心論證與結論。",
+            )
+        )
+    elif len(content_slides) > max_content_warn:
+        add(
+            Finding(
+                rule_id="R5D",
+                severity="WARN",
+                location="簡報總頁數",
+                message=f"實質內容頁為 {len(content_slides)} 頁，{minutes} 分鐘節奏偏緊",
+                excerpt=f"{len(content_slides)} 頁內容 / {minutes} 分鐘",
+                fix="務必實際計時演練，必要時合併次要頁面並預留 2 分鐘緩衝。",
+            )
+        )
+
+    # R5E: Background/history bloat & mandatory 3 pillars (架構 / 論述脈絡 / 研究結果)
+    if len(content_slides) >= 4:
+        bg_ratio = len(bg_slides) / len(content_slides)
+        est_bg_min = minutes * bg_ratio
+        if bg_ratio > 0.35:
+            add(
+                Finding(
+                    rule_id="R5E",
+                    severity="BLOCK",
+                    location="時間與篇幅配比（背景／法制史）",
+                    message=f"背景／法制史／立法沿革佔 {len(bg_slides)}/{len(content_slides)} 頁（{bg_ratio:.0%}，約耗 {est_bg_min:.1f} 分鐘），嚴重擠壓核心分析與結論時間",
+                    excerpt="背景頁：" + "、".join(f"#{s.index} {s.title}" for s in bg_slides[:4]),
+                    fix=f"將背景與立法沿革壓縮至 ≤ 25%（{minutes} 分鐘內控制在 {minutes * 0.25:.0f} 分鐘以內），把主要時間留給核心論證與研究結果。",
+                )
+            )
+        elif bg_ratio > 0.25:
+            add(
+                Finding(
+                    rule_id="R5E",
+                    severity="WARN",
+                    location="時間與篇幅配比（背景／法制史）",
+                    message=f"背景／沿革佔比偏高（{len(bg_slides)}/{len(content_slides)} 頁，{bg_ratio:.0%}）",
+                    excerpt="背景頁：" + "、".join(f"#{s.index} {s.title}" for s in bg_slides[:4]),
+                    fix="檢視是否可將沿革濃縮為 1 頁時間軸，避免前段拖延導致後半段講不完。",
+                )
+            )
+
+        if len(core_slides) == 0:
+            add(
+                Finding(
+                    rule_id="R5E",
+                    severity="BLOCK",
+                    location="簡報結構",
+                    message="缺少「核心分析／論述脈絡」頁面，無法呈現作者主要法律／社科論證",
+                    excerpt="core_slides = 0",
+                    fix="增設核心爭點、關鍵裁判評析或比較法對照頁，佔全場 ≥ 50% 時間。",
+                )
+            )
+        if len(concl_slides) == 0:
+            add(
+                Finding(
+                    rule_id="R5E",
+                    severity="BLOCK",
+                    location="簡報結構",
+                    message="缺少「研究結果／結論」頁面",
+                    excerpt="conclusion_slides = 0",
+                    fix="補上明確的結論與建議頁（佔最後 15%–20% 時間），勿講到一半時間到卻未亮出結論。",
+                )
+            )
+
+    early_text = "\n".join(s.title + "\n" + s.body_text for s in slides[:3])
+    if len(slides) >= 4 and not R5_ARCH_KEYWORD_RE.search(early_text):
+        add(
+            Finding(
+                rule_id="R5E",
+                severity="WARN",
+                location="前 3 頁開場結構",
+                message="前 3 頁未見「研究架構／論述脈絡／大綱」導覽頁",
+                excerpt="前 3 頁標題：" + " / ".join(s.title for s in slides[:3]),
+                fix="於第 2 頁清楚展示研究問題、整體架構與各節預估時間。",
+            )
+        )
+
+    stats = {
+        "total_slides": len(slides),
+        "content_slides": len(content_slides),
+        "background_slides": len(bg_slides),
+        "core_slides": len(core_slides),
+        "conclusion_slides": len(concl_slides),
+        "slides_with_notes": slides_with_notes,
+        "total_notes_spoken_units": total_notes_units,
+        "target_minutes": minutes,
+        "paper_crosscheck_enabled": bool(paper_paragraphs),
+    }
+    return findings, stats
+
+
+# ---------------------------------------------------------------------------
+# Output formatting & CLI
+# ---------------------------------------------------------------------------
+
+
+def format_report(
+    mode: str,
+    target: str,
+    findings: list[Finding],
+    stats: dict[str, object],
+    strict: bool,
+) -> tuple[str, int]:
+    blocks = [f for f in findings if f.severity == "BLOCK"]
+    warns = [f for f in findings if f.severity == "WARN"]
+    failed = bool(blocks) or (strict and bool(warns))
+    status = "FAIL" if failed else "PASS"
+
+    lines: list[str] = [
+        f"=== TW Academic Report Gate ({mode}) ===",
+        f"Target : {target}",
+        f"Status : {status}  (BLOCK: {len(blocks)}, WARN: {len(warns)})",
+    ]
+
+    if mode == "paper":
+        lines.append(
+            f"Stats  : 總段數 {stats['total_paragraphs']} "
+            f"(緒論 {stats['intro_paragraphs']} / 本文 {stats['body_paragraphs']} / 結論 {stats['conclusion_paragraphs']}) | "
+            f"資料彙整段 {stats['summary_or_authority_paragraphs']} / 自行分析段 {stats['analysis_paragraphs']} | "
+            f"可核對語言 {','.join(stats['readable_langs'])}"  # type: ignore[arg-type]
+        )
+    elif mode == "slides":
+        lines.append(
+            f"Stats  : 總頁數 {stats['total_slides']} "
+            f"(實質頁 {stats['content_slides']}：背景 {stats['background_slides']} / "
+            f"核心 {stats['core_slides']} / 結論 {stats['conclusion_slides']}) | "
+            f"備忘稿 {stats['slides_with_notes']}/{stats['total_slides']} 頁 "
+            f"({stats['total_notes_spoken_units']} 音節) | 目標 {stats['target_minutes']} 分鐘"
+        )
+
+    if not findings:
+        lines.append("")
+        lines.append("All mechanical gates passed. Next step: run references/adversarial-audit.md for human/judgment review.")
+    else:
+        for sev_label, group in [("BLOCK (必須修正)", blocks), ("WARN (建議檢核)", warns)]:
+            if not group:
+                continue
+            lines.append("")
+            lines.append(f"--- {sev_label} ---")
+            for i, f in enumerate(group, start=1):
+                lines.append(f"{i}. [{f.rule_id}] {f.location}")
+                lines.append(f"   問題：{f.message}")
+                lines.append(f"   摘錄：{f.excerpt}")
+                lines.append(f"   修正：{f.fix}")
+
+    return "\n".join(lines), (1 if failed else 0)
+
+
+def run_doctor() -> int:
+    ver = sys.version_info
+    ok_ver = ver >= (3, 9)
+    checks = [
+        ("python_version", ok_ver, f"{ver.major}.{ver.minor}.{ver.micro} (need >= 3.9)"),
+        ("stdlib_zipfile", hasattr(zipfile, "ZipFile"), "available"),
+        ("stdlib_xml", hasattr(ET, "fromstring"), "available"),
+    ]
+    all_ok = all(ok for _, ok, _ in checks)
+    print("=== TW Academic Report Gate (doctor) ===")
+    for name, ok, detail in checks:
+        print(f"  [{'OK' if ok else 'FAIL'}] {name}: {detail}")
+    print(f"Status: {'READY' if all_ok else 'BROKEN'}")
+    return 0 if all_ok else 2
+
+
+def parse_csv_set(raw: str) -> set[str]:
+    return {x.strip().lower() for x in raw.split(",") if x.strip()}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Deterministic verification gate for Taiwan legal & social-science reports and slides."
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_paper = sub.add_parser("paper", help="Audit a term paper (.md, .txt, .docx)")
+    p_paper.add_argument("file", type=Path, help="Path to paper file")
+    p_paper.add_argument(
+        "--readable-langs",
+        default="zh,en",
+        help="Comma-separated languages the author can read & verify directly (default: zh,en)",
+    )
+    p_paper.add_argument("--ignore", default="", help="Comma-separated rule IDs to skip (e.g. R8A,R8B)")
+    p_paper.add_argument("--strict", action="store_true", help="Fail (exit 1) on WARN as well as BLOCK")
+    p_paper.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_slides = sub.add_parser("slides", help="Audit presentation slides (.pptx, .md, .txt)")
+    p_slides.add_argument("file", type=Path, help="Path to slide deck file")
+    p_slides.add_argument("--minutes", type=int, default=20, help="Target presentation time in minutes (default: 20)")
+    p_slides.add_argument("--paper", type=Path, default=None, help="Optional paper file to detect verbatim copy-paste dumps")
+    p_slides.add_argument("--ignore", default="", help="Comma-separated rule IDs to skip")
+    p_slides.add_argument("--strict", action="store_true", help="Fail (exit 1) on WARN as well as BLOCK")
+    p_slides.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    sub.add_parser("doctor", help="Check runtime environment readiness")
+
+    args = parser.parse_args(argv)
+
+    if args.command == "doctor":
+        return run_doctor()
+
+    ignored = {x.strip().upper() for x in args.ignore.split(",") if x.strip()}
+
+    try:
+        if args.command == "paper":
+            if not args.file.is_file():
+                raise FileNotFoundError(f"File not found: {args.file}")
+            paper_doc = load_paper(args.file)
+            langs = parse_csv_set(args.readable_langs)
+            findings, stats = audit_paper(paper_doc, langs, ignored)
+            if args.json:
+                failed = any(f.severity == "BLOCK" for f in findings) or (
+                    args.strict and bool(findings)
+                )
+                payload = {
+                    "mode": "paper",
+                    "target": str(args.file),
+                    "status": "FAIL" if failed else "PASS",
+                    "stats": stats,
+                    "findings": [asdict(f) for f in findings],
+                }
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                return 1 if failed else 0
+            report, code = format_report("paper", str(args.file), findings, stats, args.strict)
+            print(report)
+            return code
+
+        if args.command == "slides":
+            if not args.file.is_file():
+                raise FileNotFoundError(f"File not found: {args.file}")
+            slides = load_slides(args.file)
+            paper_paras = load_paper(args.paper).paragraphs if args.paper else None
+            findings, stats = audit_slides(slides, args.minutes, paper_paras, ignored)
+            if args.json:
+                failed = any(f.severity == "BLOCK" for f in findings) or (
+                    args.strict and bool(findings)
+                )
+                payload = {
+                    "mode": "slides",
+                    "target": str(args.file),
+                    "status": "FAIL" if failed else "PASS",
+                    "stats": stats,
+                    "findings": [asdict(f) for f in findings],
+                }
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                return 1 if failed else 0
+            report, code = format_report("slides", str(args.file), findings, stats, args.strict)
+            print(report)
+            return code
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
