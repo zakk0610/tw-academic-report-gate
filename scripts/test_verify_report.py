@@ -442,6 +442,47 @@ class VerifyReportTests(unittest.TestCase):
             self.assertEqual(code_ok, 0, msg=f"{out_ok}\n{err_ok}")
             self.assertNotIn("R8D", {f["rule_id"] for f in json.loads(out_ok)["findings"]})
 
+    def test_drill_extracts_real_targets_for_paper_and_slides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paper_path = Path(tmp) / "good.md"
+            paper_path.write_text(GOOD_PAPER_MD, encoding="utf-8")
+            pptx_path = Path(tmp) / "deck.pptx"
+            build_minimal_pptx(
+                pptx_path,
+                [
+                    ("外送員從屬性認定研究", ["期末口頭報告"], "開場"),
+                    ("研究架構與時間分配", ["1. 背景", "2. 實務", "3. 英國法", "4. 結論"], "架構"),
+                    ("勞動基準法立法沿革", ["第2條修正背景與從屬性爭議"], "背景"),
+                    ("代表判決評析：演算法控制", ["最高行政法院見解拆解", "經濟從屬性門檻缺漏"], "核心分析"),
+                    ("英國法第三類工作者對照", ["ERA 1996 s.230(3)", "最低工資與帶薪休假分層保障"], "比較法"),
+                    ("研究結論與建議", ["建立演算法懲戒與定價審查指標"], "結論"),
+                ],
+            )
+            # Paper + slides combined drill
+            code, out, err = run_cli(
+                "drill", str(paper_path), "--slides", str(pptx_path), "--minutes", "20", "--json"
+            )
+            self.assertEqual(code, 0, msg=err)
+            data = json.loads(out)
+            self.assertEqual(data["mode"], "drill")
+            self.assertEqual(len(data["exam_blueprint"]), 5)
+            # Must extract the real cited judgment
+            auths = [a["authority"] for a in data["cited_authorities"]]
+            self.assertTrue(any("110年度上字第999號" in a for a in auths), msg=auths)
+            # Must extract UK/English law and NOT excluded German/Japanese/French law
+            jurs = [f["jurisdiction"] for f in data["foreign_jurisdictions"]]
+            self.assertIn("英美／歐盟法", jurs)
+            self.assertNotIn("德國法", jurs)
+            self.assertNotIn("日本法", jurs)
+            # Must extract densest slide & background slide
+            self.assertIsNotNone(data["slide_hotspots"]["densest_slide"])
+            self.assertTrue(len(data["slide_hotspots"]["background_slides"]) >= 1)
+
+            # Slides-only drill also works cleanly
+            code_s, out_s, err_s = run_cli("drill", str(pptx_path), "--minutes", "15")
+            self.assertEqual(code_s, 0, msg=err_s)
+            self.assertIn("=== TW Academic Report Gate (drill) ===", out_s)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

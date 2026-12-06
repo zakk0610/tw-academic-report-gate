@@ -834,6 +834,10 @@ R7_RATIONALE_RE = re.compile(
     r"比較(?:法|對象).{0,14}(?:選樣|選定|理由|原因)|"
     r"法制繼受|繼受脈絡|立法例之選定|之所以(?:選擇|參考|比較))"
 )
+R7_EXCLUSION_CLAUSE_RE = re.compile(
+    r"(?:未能|未|不|無從|難以|排除|不予)(?:納入|探討|討論|涵蓋|涉及|分析|比較)[^。！？；]{0,28}|"
+    r"[^。！？；]{0,28}(?:非屬本文|不在本文|暫不討論|從略|不予討論)"
+)
 
 # R8: Taiwan academic AI slop, Mainland slips, legal precision traps & bullet-essay format
 R8_MAINLAND_TERMS: dict[str, str] = {
@@ -1124,13 +1128,8 @@ def audit_paper(
             )
 
     # R7: Foreign-language verifiability & comparative-law selection rationale
-    # Exclude explicit out-of-scope disclaimers (e.g., "本文未納入日本法") so scope declarations do not false-positive
-    exclusion_clause_re = re.compile(
-        r"(?:未能|未|不|無從|難以|排除|不予)(?:納入|探討|討論|涵蓋|涉及|分析|比較)[^。！？；]{0,28}|"
-        r"[^。！？；]{0,28}(?:非屬本文|不在本文|暫不討論|從略|不予討論)"
-    )
     full_non_ref_text = "\n".join(p.section_title + "\n" + p.text for p in non_ref_paras)
-    r7_scannable_text = exclusion_clause_re.sub("", full_non_ref_text)
+    r7_scannable_text = R7_EXCLUSION_CLAUSE_RE.sub("", full_non_ref_text)
     has_comp_rationale = bool(R7_RATIONALE_RE.search(full_non_ref_text))
 
     for label, req_langs, mention_re, anchor_re, _ in JURISDICTION_SPECS:
@@ -1572,6 +1571,244 @@ def audit_slides(
 
 
 # ---------------------------------------------------------------------------
+# Oral defense drill target extractor (Mode 2)
+# ---------------------------------------------------------------------------
+
+
+def extract_drill_targets(
+    paper_doc: PaperDoc | None,
+    slides: list[Slide] | None,
+    minutes: int,
+) -> dict[str, object]:
+    cited_authorities: list[dict[str, str]] = []
+    seen_auth: set[str] = set()
+    doctrinal_splits: list[dict[str, str]] = []
+    author_claims: list[dict[str, str]] = []
+    foreign_jurisdictions: list[dict[str, object]] = []
+    conclusion_claims: list[dict[str, str]] = []
+
+    if paper_doc is not None:
+        non_ref = [p for p in paper_doc.paragraphs if p.section_role != "references"]
+        for p in non_ref:
+            loc = f"{p.section_title} > 第{p.index}段"
+            if p.section_role == "body":
+                for auth in R4_AUTHORITY_RE.findall(p.text):
+                    if auth not in seen_auth and len(cited_authorities) < 6:
+                        seen_auth.add(auth)
+                        cited_authorities.append({"authority": auth, "location": loc})
+                if (
+                    ("肯定說" in p.text and "否定說" in p.text)
+                    or ("甲說" in p.text and "乙說" in p.text)
+                ) and len(doctrinal_splits) < 3:
+                    doctrinal_splits.append({"location": loc, "excerpt": trim_excerpt(p.text, 90)})
+                if R4_ANALYSIS_RE.search(p.text) and len(author_claims) < 4:
+                    author_claims.append({"location": loc, "excerpt": trim_excerpt(p.text, 90)})
+            elif p.section_role == "conclusion" and len(conclusion_claims) < 3:
+                conclusion_claims.append({"location": loc, "excerpt": trim_excerpt(p.text, 90)})
+
+        full_text = "\n".join(p.section_title + "\n" + p.text for p in non_ref)
+        scannable = R7_EXCLUSION_CLAUSE_RE.sub("", full_text)
+        for label, req_langs, mention_re, anchor_re, _ in JURISDICTION_SPECS:
+            matches = mention_re.findall(scannable)
+            if matches:
+                foreign_jurisdictions.append(
+                    {
+                        "jurisdiction": label,
+                        "required_langs": sorted(req_langs),
+                        "mentions": len(matches),
+                        "has_original_anchor": bool(anchor_re.search(scannable)),
+                    }
+                )
+        for m in R7_OUTLIER_RE.findall(scannable):
+            if not any(f["jurisdiction"] == m for f in foreign_jurisdictions):
+                foreign_jurisdictions.append(
+                    {
+                        "jurisdiction": m,
+                        "required_langs": ["outlier"],
+                        "mentions": 1,
+                        "has_original_anchor": False,
+                    }
+                )
+
+    slide_hotspots: dict[str, object] = {}
+    if slides is not None:
+        content_slides = [s for s in slides if s.role not in {"cover", "outline", "references"}]
+        bg_slides = [s for s in content_slides if s.role == "background"]
+        core_slides = [s for s in content_slides if s.role == "core"]
+        concl_slides = [s for s in content_slides if s.role == "conclusion"]
+        densest = max(content_slides, key=lambda s: s.char_count) if content_slides else None
+        buzz_slides = [s for s in content_slides if R5_BUZZWORD_TITLE_RE.search(s.title)]
+        slide_hotspots = {
+            "total_slides": len(slides),
+            "content_slides": len(content_slides),
+            "target_minutes": minutes,
+            "background_slides": [f"#{s.index} {s.title}" for s in bg_slides],
+            "core_slides": [f"#{s.index} {s.title}" for s in core_slides[:5]],
+            "conclusion_slides": [f"#{s.index} {s.title}" for s in concl_slides],
+            "densest_slide": (
+                {"index": densest.index, "title": densest.title, "char_count": densest.char_count}
+                if densest
+                else None
+            ),
+            "abstract_title_slides": [f"#{s.index} {s.title}" for s in buzz_slides],
+        }
+
+    # Build a 5-slot exam blueprint grounded in real extracted targets
+    slots: list[dict[str, str]] = []
+    if cited_authorities:
+        top_auth = "、".join(a["authority"] for a in cited_authorities[:2])
+        slots.append(
+            {
+                "slot": "Q1｜代表判決／法源深挖",
+                "target": top_auth,
+                "angle": "要求脫稿說明該裁判事實爭點、法院核心理由，以及本文不同意之具體推理環節。",
+            }
+        )
+    else:
+        slots.append(
+            {
+                "slot": "Q1｜核心資料與論據檢驗",
+                "target": author_claims[0]["excerpt"] if author_claims else "本文核心主張",
+                "angle": "要求說出支撐核心論點最有力的實證資料或一手判例，而非泛談理論。",
+            }
+        )
+
+    if doctrinal_splits or author_claims:
+        target_text = (
+            doctrinal_splits[0]["excerpt"] if doctrinal_splits else author_claims[0]["excerpt"]
+        )
+        slots.append(
+            {
+                "slot": "Q2｜反方立場壓力測試",
+                "target": target_text,
+                "angle": "扮演支持反對說之評審，質疑本文立場會造成的體系衝突或實務濫用風險。",
+            }
+        )
+    else:
+        slots.append(
+            {
+                "slot": "Q2｜作者獨立立場確認",
+                "target": "全文核心論點",
+                "angle": "要求用一句話說出「拿掉資料整理後，本文自己的原創觀點是什麼」。",
+            }
+        )
+
+    if foreign_jurisdictions:
+        fj = foreign_jurisdictions[0]
+        anchor_note = "已見原文錨點" if fj["has_original_anchor"] else "未見原文錨點（高風險）"
+        slots.append(
+            {
+                "slot": "Q3｜比較法選樣與原文查核",
+                "target": f"{fj['jurisdiction']}（出現 {fj['mentions']} 次，{anchor_note}）",
+                "angle": "追問為何選該國法制而非他國，並抽考具體原文條文／判決是否親眼查核過。",
+            }
+        )
+    else:
+        slots.append(
+            {
+                "slot": "Q3｜研究界線與方法論挑戰",
+                "target": "研究範圍與切入視角",
+                "angle": "追問為何排除其他相鄰爭點或方法，該限制會不會動搖本文主要結論。",
+            }
+        )
+
+    if slide_hotspots and slide_hotspots.get("densest_slide"):
+        ds = slide_hotspots["densest_slide"]
+        assert isinstance(ds, dict)
+        slots.append(
+            {
+                "slot": "Q4｜簡報脫稿解說與銜接",
+                "target": f"投影片 #{ds['index']}「{ds['title']}」（全份最密 {ds['char_count']} 字）",
+                "angle": "要求不看備忘稿，30 秒講清楚這頁要證明什麼、以及下一頁怎麼承接。",
+            }
+        )
+    else:
+        slots.append(
+            {
+                "slot": "Q4｜核心論述邏輯鏈檢驗",
+                "target": "各章節推論銜接",
+                "angle": "要求用 45 秒一口氣串起「問題意識 → 核心論證 → 結論」，檢查有無邏輯斷層。",
+            }
+        )
+
+    if slide_hotspots and slide_hotspots.get("total_slides"):
+        bg_list = slide_hotspots.get("background_slides", [])
+        bg_desc = "、".join(bg_list[:3]) if isinstance(bg_list, list) and bg_list else "中段次要頁"
+        slots.append(
+            {
+                "slot": "Q5｜時間壓力刪頁與結論落地",
+                "target": f"{minutes} 分鐘場次（背景頁：{bg_desc}）",
+                "angle": "模擬剩 3 分鐘響鈴應變：立刻說出跳過哪 2 頁，並在 45 秒內講完最具體的結論建議。",
+            }
+        )
+    else:
+        slots.append(
+            {
+                "slot": "Q5｜結論落地與具體建議",
+                "target": conclusion_claims[0]["excerpt"] if conclusion_claims else "結論建議",
+                "angle": "追問本文所提修法或實務審查基準的具體操作門檻與潛在副作用。",
+            }
+        )
+
+    return {
+        "cited_authorities": cited_authorities,
+        "doctrinal_splits": doctrinal_splits,
+        "author_claims": author_claims,
+        "foreign_jurisdictions": foreign_jurisdictions,
+        "conclusion_claims": conclusion_claims,
+        "slide_hotspots": slide_hotspots,
+        "exam_blueprint": slots,
+    }
+
+
+def format_drill_report(target_label: str, plan: dict[str, object]) -> str:
+    lines: list[str] = [
+        "=== TW Academic Report Gate (drill) ===",
+        f"Target : {target_label}",
+        "Next   : 依 references/oral-defense-drill.md 一次問 1 題，每題追問 1 輪後給講評，5 題結束產出上台急救卡。",
+        "",
+        "--- 5 題教授抽考藍圖（依實際稿件抽出） ---",
+    ]
+    slots = plan["exam_blueprint"]
+    assert isinstance(slots, list)
+    for i, s in enumerate(slots, start=1):
+        lines.append(f"{i}. {s['slot']}")
+        lines.append(f"   抽考點：{s['target']}")
+        lines.append(f"   追問方向：{s['angle']}")
+
+    auths = plan["cited_authorities"]
+    if isinstance(auths, list) and auths:
+        lines.append("")
+        lines.append("--- 稿件實際引用裁判／法源（供抽考） ---")
+        for a in auths:
+            lines.append(f"- {a['authority']}（{a['location']}）")
+
+    fjs = plan["foreign_jurisdictions"]
+    if isinstance(fjs, list) and fjs:
+        lines.append("")
+        lines.append("--- 稿件涉及之外國法制 ---")
+        for f in fjs:
+            flag = "有原文錨點" if f["has_original_anchor"] else "未見原文錨點"
+            lines.append(f"- {f['jurisdiction']}（{f['mentions']} 次｜{flag}）")
+
+    sh = plan["slide_hotspots"]
+    if isinstance(sh, dict) and sh:
+        lines.append("")
+        lines.append(
+            f"--- 簡報熱點（共 {sh['total_slides']} 頁／目標 {sh['target_minutes']} 分鐘） ---"
+        )
+        if sh.get("densest_slide"):
+            ds = sh["densest_slide"]
+            lines.append(f"- 最密頁：#{ds['index']} {ds['title']}（{ds['char_count']} 字）")
+        if sh.get("background_slides"):
+            lines.append("- 背景／沿革頁：" + "、".join(sh["background_slides"]))
+        if sh.get("abstract_title_slides"):
+            lines.append("- 抽象標題頁：" + "、".join(sh["abstract_title_slides"]))
+
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Output formatting & CLI
 # ---------------------------------------------------------------------------
 
@@ -1612,7 +1849,9 @@ def format_report(
 
     if not findings:
         lines.append("")
-        lines.append("All mechanical gates passed. Next step: run references/adversarial-audit.md for human/judgment review.")
+        lines.append(
+            "All mechanical gates passed. Next step: run references/adversarial-audit.md or 'drill' mode for oral defense rehearsal."
+        )
     else:
         for sev_label, group in [("BLOCK (必須修正)", blocks), ("WARN (建議檢核)", warns)]:
             if not group:
@@ -1650,7 +1889,7 @@ def parse_csv_set(raw: str) -> set[str]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Deterministic verification gate for Taiwan legal & social-science reports and slides."
+        description="Deterministic verification gate and oral-defense drill extractor for Taiwan legal & social-science reports and slides."
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1673,6 +1912,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_slides.add_argument("--strict", action="store_true", help="Fail (exit 1) on WARN as well as BLOCK")
     p_slides.add_argument("--json", action="store_true", help="Emit JSON output")
 
+    p_drill = sub.add_parser("drill", help="Extract real exam targets from a paper and/or slides for oral defense Q&A rehearsal")
+    p_drill.add_argument("file", type=Path, help="Primary file: paper (.docx/.md/.txt) or slides (.pptx/.md)")
+    p_drill.add_argument("--slides", type=Path, default=None, help="Optional slide deck (.pptx/.md/.txt) when primary file is a paper")
+    p_drill.add_argument("--paper", type=Path, default=None, help="Optional paper (.docx/.md/.txt) when primary file is a slide deck")
+    p_drill.add_argument("--minutes", type=int, default=20, help="Target presentation time in minutes (default: 20)")
+    p_drill.add_argument("--json", action="store_true", help="Emit JSON output")
+
     sub.add_parser("doctor", help="Check runtime environment readiness")
 
     args = parser.parse_args(argv)
@@ -1680,7 +1926,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "doctor":
         return run_doctor()
 
-    ignored = {x.strip().upper() for x in args.ignore.split(",") if x.strip()}
+    ignored = {x.strip().upper() for x in getattr(args, "ignore", "").split(",") if x.strip()}
 
     try:
         if args.command == "paper":
@@ -1728,6 +1974,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             report, code = format_report("slides", str(args.file), findings, stats, args.strict)
             print(report)
             return code
+
+        if args.command == "drill":
+            if not args.file.is_file():
+                raise FileNotFoundError(f"File not found: {args.file}")
+            paper_path: Path | None = args.paper
+            slides_path: Path | None = args.slides
+            if args.file.suffix.lower() == ".pptx":
+                slides_path = slides_path or args.file
+            else:
+                paper_path = paper_path or args.file
+
+            paper_doc = load_paper(paper_path) if paper_path else None
+            slides_list = load_slides(slides_path) if slides_path else None
+            plan = extract_drill_targets(paper_doc, slides_list, args.minutes)
+            targets = [str(p) for p in (paper_path, slides_path) if p]
+            target_label = " + ".join(targets)
+            if args.json:
+                payload = {"mode": "drill", "target": target_label, **plan}
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                return 0
+            print(format_drill_report(target_label, plan))
+            return 0
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
