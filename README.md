@@ -1,92 +1,95 @@
 # tw-academic-report-gate
 
-給台灣法律與社會科學期末報告、口頭簡報用的**確定性品質檢核閘門（Academic Report & Slide Linter）**。
+給台灣法律／社會科學期末報告與口頭簡報用的 **AI 自檢 Skill**。交稿或上台前交給你的 AI 跑一遍，自動抓出最容易被老師一眼看穿的 AI 破綻（句首結論先行、段末免責套話、章節標題冒號、堆判決沒分析、結論亂寫研究限制、不懂外文硬做比較法、把全文塞進 PPT 講不完）。
 
-這不是「把 AI 文章洗白躲偵測」的工具，而是一支交稿與上台前的強制自檢器——把常見的 AI 報告偷懶模式（英文結論先行、段末空泛免責、籠統比較法、堆判決不評析、結論補寫研究限制、不懂外文硬翻比較法、全文倒進 PPT 且 20 分鐘講 15 分鐘法制史）寫成零依賴的 Python 驗證腳本。只要沒過關就直接回傳 `FAIL`（exit code `1`），強迫作者回頭補齊實質論證、核對原文與控管時間。
-
-同時適用兩種對象：
-- **學生／研究者**：寫完報告（`.docx` / `.md` / `.txt`）或簡報（`.pptx` / `.md`）後跑一遍，提早攔截低級結構錯誤與超時風險。
-- **授課教師／助教**：可作為課程交稿前自檢清單，或在批改前快速掃描常見形式與結構缺陷。
+> 這裡不是「把 AI 文章洗白躲偵測」的工具，而是交作業前的自我健檢器——把偷懶沒分析、沒核對原文、簡報會超時的地方先退件給你補齊。學生可以自檢，老師也可以拿來當批改初篩工具。
 
 ---
 
-## 特色與設計取捨
+## 最快上手：只會用 ChatGPT / Claude / Gemini 聊天視窗怎麼用？
 
-- **零外部套件依賴**：`scripts/verify_report.py` 僅使用 Python 3.9+ 標準函式庫，透過 `zipfile` + `xml.etree.ElementTree` 直接讀取 `.docx` 與 `.pptx`，不用 `pip install`，離線沙盒與本機皆可跑。
-- **跨平台 Agent Skill 開放標準（`agentskills.io`）**：同一份資料夾不需改寫，可直接用於 Antigravity、Claude Code / Claude.ai、Codex CLI / ChatGPT。
-- **兩輪人工確認＋凍結法理錨點**：搭配 AI 代理修稿時，強制先列編號清單給作者逐條確認，不允許未授權直接覆寫原檔，也不允許為了語句流暢改動法條條號、判決字號、數據或要件限定語。
-- **機械檢查＋教授盲審分離**：可量化與可規則化的破綻全部交給腳本；腳本無法驗證的法理深度、一手外文真確性與脫稿演練，另外收在 `references/adversarial-audit.md`。
+完全不需要懂程式，跟著下面 3 步就好：
 
----
+1. **下載這包檔案**：點本頁右上角綠色的 **`Code`** → **`Download ZIP`**，把壓縮檔存到電腦（不用解壓縮也可以）。
+2. **上傳給你的 AI**：打開 ChatGPT、Claude 或其他支援讀檔／跑 Python 的 AI 聊天視窗，**把剛下載的 `.zip` 檔，連同你的報告（`.docx` 或 `.md`）或簡報（`.pptx`）一起上傳**。
+3. **複製貼上這段話送出**：
 
-## 檢查項目一覽（8 類規則）
-
-| 規則碼 | 檢查項目 | 層級 | 實務上抓什麼 |
-| :--- | :--- | :---: | :--- |
-| `R1A / R1B` | 句首直接下結論 | BLOCK / WARN | 中文本文開頭直接丟出短句結論（英文 Topic Sentence 腔），而非先交代爭點與脈絡再推論 |
-| `R2A / R2B` | 段末制式免責保留 | BLOCK / WARN | 正面論述完硬補「不過，單一判決尚不足以代表整體趨勢」類空洞免責句；若已明寫具體條文／事實射程則放行 |
-| `R3A / R3B` | 用語籠統無對照 | BLOCK / WARN | 用「兩國立法背景不同」「各有優缺點」蒙混，同段卻沒寫出具體構成要件、主管機關或門檻差異 |
-| `R4A / R4B / R4C` | 裁判與學說堆積 | BLOCK / WARN | 單段塞進 ≥3 件判決／座談會卻沒有評析；只列肯定說／否定說不表態；或本文完全沒有作者自行分析段 |
-| `R5A–R5F` | 簡報直倒與時間配比 | BLOCK / WARN | 單頁字密（>160 字）、直接複製報告原文長句（`--paper` 比對）、背景／法制史佔實質頁 >35%、缺核心分析或結論頁、講稿字數超過 `--minutes` 預算 |
-| `R6A / R6B` | 結論重提研究限制 | BLOCK / WARN | 研究限制沒在緒論處理完，反而跑進結論章節 |
-| `R7A / R7B / R7C` | 外文可核對與比較法選樣 | BLOCK / WARN | 分析作者未宣告可閱讀語言（`--readable-langs`）的外國法；非常規比較法樣本缺選樣理由；長篇討論外法卻零原文錨點（緒論「未納入某國法」之排除宣告不誤報） |
-| `R8A–R8D` | 台灣用語、條列正文與章節冒號標題 | WARN / BLOCK | 大陸法學用語、未區分「罰金／罰鍰／違約金」或誤用「民事起訴書」、報告寫成 `- **標籤：**` 條列大綱，以及章節標題出現冒號（`R8D`，BLOCK） |
-
----
-
-## 快速使用（不靠 AI 也能本機直接跑）
-
-### 1. 環境檢查
-```bash
-python3 scripts/verify_report.py doctor
+```text
+請先解壓並讀取這個壓縮檔裡的 SKILL.md，照裡面的步驟執行 scripts/verify_report.py 檢查我上傳的檔案。
+- 如果我上傳的是報告，我能親自核對原文的外語只有：中文、英文（若會德文或日文請自行修改）。
+- 如果我上傳的是簡報，我的報告時間上限是 20 分鐘（請依實際時間修改）。
+請先列出所有被擋下來的問題與修改建議清單，等我確認過再動手改寫，不要擅自改掉我的法條、判決字號或原意。
 ```
 
-### 2. 檢查期末報告（`.docx` / `.md` / `.txt`）
+### 如果想「裝一次以後每次都能直接叫出來」（選用）
+- **Claude 網頁版**：左側選單 `Customize > Skills` → 直接上傳剛下載的 `.zip`（需開啟 Code Execution）。
+- **ChatGPT 網頁版**：側邊欄 `Plugins > Plugin Directory > Skills` → 上傳 `.zip`（依帳號方案開放）。
+- **沒辦法上傳 ZIP 的純文字聊天視窗**：點開本頁的 [`SKILL.md`](SKILL.md)，按右上角複製全文貼到對話開頭，接著把你的報告貼在下面，請它依清單逐段抓問題即可（完整機械檢查仍建議使用可執行 Python 的對話模式）。
+
+---
+
+## 這個 Skill 會幫你抓哪 8 種地雷？
+
+| 規則碼 | 常見地雷 | 具體在抓什麼 |
+| :--- | :--- | :--- |
+| `R1` | 句首直接下結論 | 英文開門見山寫法，中文本文第一句直接丟斷言，缺脈絡與理由 |
+| `R2` | 段末免責條款 | 正面講完突然補一句「不過，單一判決尚不足以代表整體趨勢」類空洞免責句 |
+| `R3` | 用語籠統蒙混 | 只寫「兩國背景不同」「各有優缺點」，同段卻沒交代具體要件或制度差異 |
+| `R4` | 堆判決沒自己分析 | 單段塞 3 件以上判決／座談會卻沒評析；只列肯定說／否定說不表態；全文沒作者立場 |
+| `R5` | 簡報直倒與超時 | 單頁字太多（>160 字）、直接複製報告長句、法制史／背景超過 35%、缺結論頁、講稿超時 |
+| `R6` | 結論重提研究限制 | 研究限制沒在緒論處理完，反而跑進結論章節 |
+| `R7` | 外文沒核對與離題比較法 | 分析你看不懂原文的外國法；非常規比較法沒交代選樣理由；長篇談外法卻零原文錨點 |
+| `R8` | AI 標題與用語破綻 | **章節標題出現冒號（`R8D`，必擋）**、報告寫成 `- **標籤：**` 條列體、大陸法學用語、未區分罰金／罰鍰／違約金或誤寫「民事起訴書」 |
+
+**雙重防呆設計**：
+- **不會擅自洗稿**：AI 第一輪只能列清單給你確認，避免你沒看過就直接覆寫原檔。
+- **不亂改法律精確字眼**：改寫時鎖死法條條號、判決字號、數據、引文與要件限定語。
+- **腳本過關後還有 5 題教授盲審**：見 [`references/adversarial-audit.md`](references/adversarial-audit.md)，幫你提前演練口試最常被追問的實質問題。
+
+---
+
+## 回饋與問題回報
+
+這套規則需要靠大家實際寫報告的經驗持續調校。如果你遇到以下情況，非常歡迎直接聯絡作者：
+- 正常的寫法被腳本**誤判**（false positive）
+- 老師又點名了新的 AI 破綻、想加進檢查規則
+- 不同科系（公法、民商、刑法、政治、社會、經濟等）有需要微調的地方
+
+**聯絡方式**：
+- **Email**：`zakk0610@gmail.com`（直接寄信附上問題描述或匿名範例段落即可，不用懂 GitHub 也能回報）
+- **GitHub Issues**：若你有 GitHub 帳號，也可以直接在本倉庫的 [Issues](https://github.com/zakk0610/tw-academic-report-gate/issues) 留言
+
+---
+
+## 給進階使用者／開發者（AI Agent CLI 與本機執行）
+
+本專案遵循開放標準 [Agent Skills (`agentskills.io`)](https://agentskills.io/)，腳本僅使用 Python 3.9+ 標準函式庫（免 `pip install`）。
+
+### 一行安裝至 AI Coding Agent
 ```bash
-# 預設作者可直接核對中文、英文一手文獻
+# 支援 Claude Code / Codex / Antigravity / Cursor 等
+npx skills add zakk0610/tw-academic-report-gate
+```
+- **Antigravity / Codex CLI**：手動放入 `.agents/skills/tw-academic-report-gate/`
+- **Claude Code**：手動放入 `.claude/skills/tw-academic-report-gate/`
+
+### 本機終端機直接跑驗證腳本
+```bash
+# 環境檢查
+python3 scripts/verify_report.py doctor
+
+# 檢查報告（支援 .docx / .md / .txt；若能核對德文原文請加 de）
 python3 scripts/verify_report.py paper 期末報告.docx --readable-langs zh,en
 
-# 若作者讀得懂德文並已回頭核對原文
-python3 scripts/verify_report.py paper 期末報告.docx --readable-langs zh,en,de
-
-# 需要 JSON 輸出或連 WARN 一併擋下
-python3 scripts/verify_report.py paper 期末報告.docx --json --strict
-```
-
-### 3. 檢查口頭簡報與時間控制（`.pptx` / `.md` / `.txt`）
-```bash
-# 以 20 分鐘為上限，同時比對是否把報告原文直接複製進簡報
+# 檢查簡報與 20 分鐘時間配比（可附 --paper 交叉比對有無抄回報告長句）
 python3 scripts/verify_report.py slides 口頭簡報.pptx --minutes 20 --paper 期末報告.docx
-```
 
-### 4. 跑內建測試套件（確認規則正常運作）
-```bash
+# 跑內建 10 項行為測試
 python3 -B scripts/test_verify_report.py
 ```
 
----
-
-## 安裝至各平台 AI Agent
-
-本專案遵循開放標準 [Agent Skills (`agentskills.io`)](https://agentskills.io/)，可直接用一行指令安裝：
-
-```bash
-# 跨平台 Skills CLI（支援 Claude Code / Codex / Antigravity / Cursor 等）
-npx skills add zakk0610/tw-academic-report-gate
-```
-
-或手動安裝：
-- **Antigravity / Codex CLI**：將本倉庫 clone 或放入專案的 `.agents/skills/tw-academic-report-gate/`（或全域 skills 目錄）。
-- **Claude Code**：將本倉庫放入 `.claude/skills/tw-academic-report-gate/`（若同時使用多個 Agent，可保留單一份在 `.agents/skills/` 並建立符號連結至 `.claude/skills/`）。
-- **Claude.ai / ChatGPT 網頁版**：下載本倉庫 `.zip`，分別於 Claude 的 `Customize > Skills`（需啟用 Code Execution）或 ChatGPT 的 `Plugins > Plugin Directory > Skills` 上傳。
-- **無程式執行環境的純聊天介面**：貼上 `SKILL.md` 作為系統指引，並在本機終端執行 `verify_report.py`，將輸出的 `BLOCK` 清單貼回對話讓模型逐條修正。
-
----
-
-## 選配上游工具（獨立專案，零強制相依）
-
-本工具專注於**學術論述結構與口頭簡報驗證**，不負責即時檢索台灣法規與司法院裁判。若撰稿前需要查證法條現行效力、歷審判決是否遭廢棄或立法理由，可另行搭配社群開源的台灣法律資料工具，例如：
-- [lawchat-oss/mcp-taiwan-legal-db](https://github.com/lawchat-oss/mcp-taiwan-legal-db)（MIT，台灣法規、司法院裁判、憲法法庭與行政函釋 MCP Server）
+### 選配上游台灣法源工具（零強制相依）
+本工具專注於寫作結構與簡報檢查，不負責即時查詢法條與判決。撰稿前若需查證條文現行效力或判決是否遭上級審廢棄，可另搭配開源 MCP 工具如 [lawchat-oss/mcp-taiwan-legal-db](https://github.com/lawchat-oss/mcp-taiwan-legal-db)（MIT）。
 
 ---
 
@@ -94,22 +97,21 @@ npx skills add zakk0610/tw-academic-report-gate
 
 ```text
 tw-academic-report-gate/
-├── SKILL.md                           # 跨平台 Agent Skill 進入點與強制流程
-├── README.md                          # 專案說明與本機／多平台使用手冊
+├── SKILL.md                           # AI Agent 讀取的主流程與強制底線
+├── README.md                          # 使用手冊（AI 聊天室與本機皆適用）
 ├── LICENSE                            # MIT License
 ├── scripts/
-│   ├── verify_report.py               # 零依賴 Python 3 驗證 CLI（支援 .md/.txt/.docx/.pptx）
-│   └── test_verify_report.py          # 端對端行為測試套件（動態建立 .docx/.pptx 實測）
+│   ├── verify_report.py               # 零依賴 Python 驗證腳本（支援 .docx/.pptx/.md/.txt）
+│   └── test_verify_report.py          # 端對端行為測試套件
 └── references/
-    ├── rewrite-patterns.md            # R1–R4、R6–R8 台灣法學／社科改寫前後對照
+    ├── rewrite-patterns.md            # R1–R4、R6–R8 改寫前後對照
     ├── presentation-protocol.md       # 人工節錄三步驟與 20 分鐘配時表
     └── adversarial-audit.md           # 腳本 PASS 後的 5 題教授盲審清單
 ```
 
 ---
 
-## 使用邊界與免責聲明
+## 免責聲明與授權
 
-- 本工具為靜態規則檢查與寫作流程輔助工具；腳本回傳 `PASS` **不代表**文章法理正確、引註真實存在、或通過任何學術倫理審查。
-- 所有法條效力、裁判字號、外文翻譯與實證數據，仍須由作者親自核對原始文獻並自負文責。
-- 本專案採 [MIT License](LICENSE) 釋出；腳本設計理念受 [pstack](https://github.com/cursor/plugins/tree/main/pstack)（MIT）「將重複規則編碼為確定性驗證工具」的工程思維啟發，所有規則與程式碼均獨立撰寫。
+- 腳本回傳 `PASS` 僅代表通過靜態結構與表達檢查，**不代表**法理正確、引註真實或免除學術倫理責任；所有法條、判決、外文與數據仍須作者親自核對。
+- 本專案採 [MIT License](LICENSE) 開源；腳本閘門設計理念受 [pstack](https://github.com/cursor/plugins/tree/main/pstack)（MIT）啟發，所有規則與程式碼均獨立撰寫。
