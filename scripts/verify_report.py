@@ -25,7 +25,7 @@ import os
 import re
 import sys
 import zipfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterable, Sequence
 import xml.etree.ElementTree as ET
@@ -59,6 +59,7 @@ class PaperDoc:
     paragraphs: list[Paragraph]
     headings: list[Heading]
     doc_title: str = ""
+    footnotes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -104,10 +105,21 @@ STANDALONE_HEADING_RE = re.compile(
     r"研究結論|參考文獻|參考資料|引用文獻|附錄|註釋)$"
 )
 MD_BULLET_RE = re.compile(r"^\s*(?:[-*+•●▪]|\d+[.)])\s+(.+)$")
-MD_FOOTNOTE_DEF_RE = re.compile(r"^\[\^[^\]]+\]:")
+MD_FOOTNOTE_DEF_RE = re.compile(r"^\[\^[^\]]+\]:\s*(.*)$")
 BOLD_LEAD_IN_RE = re.compile(
     r"^\s*(?:[-*+•]|\d+[.)])?\s*\*\*[^*\n]{2,24}[：:]\*\*"
 )
+
+
+def read_text_auto(path: Path) -> str:
+    """Read text as UTF-8 (with optional BOM), falling back to Taiwan CP950/Big5."""
+    raw = path.read_bytes()
+    for enc in ("utf-8-sig", "cp950"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError(f"無法以 UTF-8 或 Big5/CP950 解碼文字檔：{path}")
 
 
 def count_cjk_and_words(text: str) -> int:
@@ -198,9 +210,10 @@ def infer_tw_heading_level(line: str) -> int | None:
 
 
 def load_paper_markdown(path: Path) -> PaperDoc:
-    raw_lines = path.read_text(encoding="utf-8-sig").splitlines()
+    raw_lines = read_text_auto(path).splitlines()
     paragraphs: list[Paragraph] = []
     headings: list[Heading] = []
+    footnotes: list[str] = []
     heading_stack: list[tuple[int, str, str]] = []
     doc_title = ""
     current_title = "（未分節）"
@@ -255,8 +268,12 @@ def load_paper_markdown(path: Path) -> PaperDoc:
         if not stripped:
             flush_buf()
             continue
-        if MD_FOOTNOTE_DEF_RE.match(stripped):
+        m_fn = MD_FOOTNOTE_DEF_RE.match(stripped)
+        if m_fn:
             flush_buf()
+            fn_text = strip_markdown_inline(m_fn.group(1))
+            if fn_text:
+                footnotes.append(fn_text)
             continue
         # Skip markdown table rows and horizontal rules
         if stripped.startswith("|") and stripped.endswith("|"):
@@ -311,17 +328,65 @@ def load_paper_markdown(path: Path) -> PaperDoc:
         buf.append(stripped)
 
     flush_buf()
-    return PaperDoc(paragraphs=paragraphs, headings=headings, doc_title=doc_title)
+    return PaperDoc(paragraphs=paragraphs, headings=headings, doc_title=doc_title, footnotes=footnotes)
+
+
+def _load_docx_style_names(zf: zipfile.ZipFile, ns: dict[str, str]) -> dict[str, str]:
+    """Map OOXML paragraph w:styleId to canonical w:name/@w:val (handles zh-TW Word numeric IDs)."""
+    mapping: dict[str, str] = {}
+    if "word/styles.xml" not in zf.namelist():
+        return mapping
+    w_ns = f"{{{ns['w']}}}"
+    sroot = ET.fromstring(zf.read("word/styles.xml"))
+    for st in sroot.findall("w:style", ns):
+        if st.attrib.get(f"{w_ns}type") not in {None, "paragraph"}:
+            continue
+        sid = st.attrib.get(f"{w_ns}styleId", "")
+        name_el = st.find("w:name", ns)
+        sname = name_el.attrib.get(f"{w_ns}val", "") if name_el is not None else ""
+        if sid and sname:
+            mapping[sid] = sname
+    return mapping
+
+
+def _load_docx_notes(zf: zipfile.ZipFile, ns: dict[str, str]) -> list[str]:
+    """Extract real footnote and endnote texts, skipping Word separator entries."""
+    notes: list[str] = []
+    w_ns = f"{{{ns['w']}}}"
+    names = set(zf.namelist())
+    for xml_path, elem_tag in (
+        ("word/footnotes.xml", "w:footnote"),
+        ("word/endnotes.xml", "w:endnote"),
+    ):
+        if xml_path not in names:
+            continue
+        nroot = ET.fromstring(zf.read(xml_path))
+        for note_el in nroot.findall(elem_tag, ns):
+            ntype = note_el.attrib.get(f"{w_ns}type", "")
+            nid = note_el.attrib.get(f"{w_ns}id", "")
+            if ntype in {"separator", "continuationSeparator"} or nid in {"-1", "0"}:
+                continue
+            parts: list[str] = []
+            for p in note_el.findall(".//w:p", ns):
+                pt = "".join(t.text for t in p.findall(".//w:t", ns) if t.text).strip()
+                if pt:
+                    parts.append(pt)
+            joined = " ".join(parts).strip()
+            if joined:
+                notes.append(joined)
+    return notes
 
 
 def load_paper_docx(path: Path) -> PaperDoc:
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
     with zipfile.ZipFile(path, "r") as zf:
         xml_bytes = zf.read("word/document.xml")
+        style_names = _load_docx_style_names(zf, ns)
+        footnotes = _load_docx_notes(zf, ns)
     root = ET.fromstring(xml_bytes)
     body = root.find("w:body", ns)
     if body is None:
-        return PaperDoc(paragraphs=[], headings=[], doc_title="")
+        return PaperDoc(paragraphs=[], headings=[], doc_title="", footnotes=footnotes)
 
     def iter_body_paragraphs(elem: ET.Element) -> Iterable[ET.Element]:
         for child in elem:
@@ -368,15 +433,16 @@ def load_paper_docx(path: Path) -> PaperDoc:
                 style_val = pstyle.attrib.get(f"{{{ns['w']}}}val", "")
             has_numpr = ppr.find("w:numPr", ns) is not None
 
+        canonical_style = style_names.get(style_val, style_val)
         heading_level: int | None = None
-        m_style = re.match(r"^(?:Heading|標題|Title)\s*(\d)?$", style_val, re.IGNORECASE)
+        m_style = re.match(r"^(?:Heading|標題|Title)\s*(\d)?$", canonical_style, re.IGNORECASE)
         if m_style:
             heading_level = int(m_style.group(1)) if m_style.group(1) else 1
         elif not has_numpr:
             heading_level = infer_tw_heading_level(text)
 
         if heading_level is not None and len(text) <= 50:
-            if style_val.lower() == "title" and para_idx == 0 and not heading_stack:
+            if canonical_style.lower() == "title" and para_idx == 0 and not heading_stack:
                 doc_title = text
                 current_title = text
                 continue
@@ -396,7 +462,7 @@ def load_paper_docx(path: Path) -> PaperDoc:
             )
         )
 
-    return PaperDoc(paragraphs=paragraphs, headings=headings, doc_title=doc_title)
+    return PaperDoc(paragraphs=paragraphs, headings=headings, doc_title=doc_title, footnotes=footnotes)
 
 
 def load_paper(path: Path) -> PaperDoc:
@@ -492,13 +558,35 @@ def _resolve_pptx_slide_paths(zf: zipfile.ZipFile) -> list[str]:
     return fallback
 
 
+def _build_slides(parsed_raw: list[tuple[str, list[str], list[str], str]]) -> list[Slide]:
+    total = len(parsed_raw)
+    result: list[Slide] = []
+    for idx, (title, bullets, table_rows, notes) in enumerate(parsed_raw, start=1):
+        body_text = "\n".join(bullets + table_rows)
+        combined = f"{title}\n{body_text}".strip()
+        role = classify_slide_role(idx, total, title, body_text)
+        result.append(
+            Slide(
+                index=idx,
+                title=title or f"（第 {idx} 頁無標題）",
+                bullets=bullets,
+                body_text=body_text,
+                notes=notes,
+                char_count=count_cjk_and_words(combined),
+                notes_spoken_units=count_spoken_units(notes),
+                role=role,
+            )
+        )
+    return result
+
+
 def load_slides_pptx(path: Path) -> list[Slide]:
     ns = {
         "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
         "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
         "rel": "http://schemas.openxmlformats.org/package/2006/relationships",
     }
-    slides_raw: list[tuple[str, list[str], str]] = []
+    slides_raw: list[tuple[str, list[str], list[str], str]] = []
     with zipfile.ZipFile(path, "r") as zf:
         names = set(zf.namelist())
         slide_paths = _resolve_pptx_slide_paths(zf)
@@ -506,6 +594,7 @@ def load_slides_pptx(path: Path) -> list[Slide]:
             root = ET.fromstring(zf.read(spath))
             title = ""
             bullets: list[str] = []
+            table_rows: list[str] = []
 
             for sp in root.findall(".//p:sp", ns):
                 ph = sp.find(".//p:nvSpPr/p:nvPr/p:ph", ns)
@@ -528,13 +617,18 @@ def load_slides_pptx(path: Path) -> list[Slide]:
                 else:
                     bullets.extend(para_lines)
 
-            # Also collect table text briefly if present
-            for tc in root.findall(".//a:tc", ns):
-                cell_text = "".join(
-                    t.text for t in tc.findall(".//a:t", ns) if t.text
-                ).strip()
-                if cell_text:
-                    bullets.append(cell_text)
+            # Collect table rows separately from bullets so compact comparison tables
+            # do not trip bullet-count limits, while char_count and R5B still inspect them.
+            for tr in root.findall(".//a:tbl/a:tr", ns):
+                row_cells: list[str] = []
+                for tc in tr.findall("a:tc", ns):
+                    cell_text = "".join(
+                        t.text for t in tc.findall(".//a:t", ns) if t.text
+                    ).strip()
+                    if cell_text:
+                        row_cells.append(cell_text)
+                if row_cells:
+                    table_rows.append("｜".join(row_cells))
 
             if not title and bullets:
                 title = bullets.pop(0)
@@ -570,31 +664,13 @@ def load_slides_pptx(path: Path) -> list[Slide]:
                             notes = "\n".join(note_parts)
                         break
 
-            slides_raw.append((title, bullets, notes))
+            slides_raw.append((title, bullets, table_rows, notes))
 
-    total = len(slides_raw)
-    result: list[Slide] = []
-    for idx, (title, bullets, notes) in enumerate(slides_raw, start=1):
-        body_text = "\n".join(bullets)
-        combined = f"{title}\n{body_text}".strip()
-        role = classify_slide_role(idx, total, title, body_text)
-        result.append(
-            Slide(
-                index=idx,
-                title=title or f"（第 {idx} 頁無標題）",
-                bullets=bullets,
-                body_text=body_text,
-                notes=notes,
-                char_count=count_cjk_and_words(combined),
-                notes_spoken_units=count_spoken_units(notes),
-                role=role,
-            )
-        )
-    return result
+    return _build_slides(slides_raw)
 
 
 def load_slides_markdown(path: Path) -> list[Slide]:
-    raw = path.read_text(encoding="utf-8-sig")
+    raw = read_text_auto(path)
     if re.search(r"^---+\s*$", raw, re.MULTILINE):
         chunks = [c.strip() for c in re.split(r"^---+\s*$", raw, flags=re.MULTILINE) if c.strip()]
     else:
@@ -604,9 +680,8 @@ def load_slides_markdown(path: Path) -> list[Slide]:
             if c.strip()
         ]
 
-    parsed_raw: list[tuple[str, list[str], str]] = []
+    parsed_raw: list[tuple[str, list[str], list[str], str]] = []
     for chunk in chunks:
-        # Extract HTML comment notes <!-- notes: ... -->
         notes_parts: list[str] = []
 
         def _grab_comment(m: re.Match[str]) -> str:
@@ -622,6 +697,7 @@ def load_slides_markdown(path: Path) -> list[Slide]:
 
         title = ""
         bullets: list[str] = []
+        table_rows: list[str] = []
         in_notes_block = False
         for line in chunk.splitlines():
             s = line.strip()
@@ -646,6 +722,10 @@ def load_slides_markdown(path: Path) -> list[Slide]:
             if m_hd and not title:
                 title = strip_markdown_inline(m_hd.group(2))
                 continue
+            if s.startswith("|") and s.endswith("|"):
+                if not re.match(r"^\|[\s:|-]+\|$", s):
+                    table_rows.append(strip_markdown_inline(s.strip("|").strip()))
+                continue
             m_b = MD_BULLET_RE.match(line)
             if m_b:
                 bullets.append(strip_markdown_inline(m_b.group(1)))
@@ -654,27 +734,34 @@ def load_slides_markdown(path: Path) -> list[Slide]:
 
         if not title and bullets:
             title = bullets.pop(0)
-        parsed_raw.append((title, bullets, "\n".join(notes_parts).strip()))
+        parsed_raw.append((title, bullets, table_rows, "\n".join(notes_parts).strip()))
 
-    total = len(parsed_raw)
-    result: list[Slide] = []
-    for idx, (title, bullets, notes) in enumerate(parsed_raw, start=1):
-        body_text = "\n".join(bullets)
-        combined = f"{title}\n{body_text}".strip()
-        role = classify_slide_role(idx, total, title, body_text)
-        result.append(
-            Slide(
-                index=idx,
-                title=title or f"（第 {idx} 頁無標題）",
-                bullets=bullets,
-                body_text=body_text,
-                notes=notes,
-                char_count=count_cjk_and_words(combined),
-                notes_spoken_units=count_spoken_units(notes),
-                role=role,
-            )
+    return _build_slides(parsed_raw)
+
+
+def _looks_like_markdown_slides(path: Path) -> bool:
+    """Detect whether a .md/.txt file passed to `drill` is a slide deck rather than a paper."""
+    if path.suffix.lower() not in {".md", ".markdown", ".txt"}:
+        return False
+    raw = read_text_auto(path)
+    hr_count = len(re.findall(r"^---+\s*$", raw, re.MULTILINE))
+    has_slide_notes = bool(
+        re.search(r"<!--\s*(?:notes?|講稿|口說重點)|^(?:講稿|備忘稿|Speaker Notes?)[：:]", raw, re.MULTILINE | re.IGNORECASE)
+    )
+    if has_slide_notes and hr_count >= 1:
+        return True
+    if hr_count >= 2:
+        chunks = [c.strip() for c in re.split(r"^---+\s*$", raw, flags=re.MULTILINE) if c.strip()]
+        long_prose = sum(
+            1
+            for line in raw.splitlines()
+            if line.strip()
+            and not line.strip().startswith(("#", "-", "*", "+", "|", ">", "<!--"))
+            and count_cjk_and_words(line.strip()) >= 70
         )
-    return result
+        if len(chunks) >= 3 and long_prose <= 1:
+            return True
+    return False
 
 
 def load_slides(path: Path) -> list[Slide]:
@@ -731,14 +818,16 @@ R2_CONCRETE_SCOPE_RE = re.compile(
 )
 
 # R3: Vague comparative / ungrounded differences
-R3_VAGUE_DIFF_RE = re.compile(
+R3_VAGUE_COMPARE_RE = re.compile(
     r"((?:兩國|台[美德日歐中韓]|臺[美德日歐中韓]|我國與.{1,6}|雙方|各國|兩者|二者|中外|英美與大陸法系)"
     r"(?:的|之)?(?:出發點|立法背景|制度設計|規範邏輯|思維|立場|價值取向|文化脈絡|"
     r"運作方式|法制環境|國情|法制結構|規範方向|核心理念)"
     r"(?:有所不同|不同|存在差異|截然不同|各有側重|有所區別|大相逕庭|不盡相同|有所差異)|"
     r"基於(?:國情|背景|制度|文化|歷史|法制)(?:的)?(?:不同|差異)|"
-    r"(?:各有|各具)(?:其)?(?:優缺點|利弊|特色|側重|考量|千秋)|有利有弊|"
-    r"(?:存在|具有|產生|造成|帶來)一定(?:程度)?(?:的|之)?(?:差異|影響|效果|衝擊|關聯|風險|限制)|"
+    r"(?:各有|各具)(?:其)?(?:優缺點|利弊|特色|側重|考量|千秋)|有利有弊)"
+)
+R3_VAGUE_DEGREE_RE = re.compile(
+    r"((?:存在|具有|產生|造成|帶來)一定(?:程度)?(?:的|之)?(?:差異|影響|效果|衝擊|關聯|風險|限制)|"
     r"在(?:某種程度|一定程度|某種意義)上)"
 )
 R3_PAIRED_CONTRAST_RE = re.compile(
@@ -746,14 +835,16 @@ R3_PAIRED_CONTRAST_RE = re.compile(
     r"不同於.{1,15}(?:採|以|將))"
 )
 R3_CONCRETE_ANCHOR_RE = re.compile(
-    r"(第\d+條|構成要件|保護法益|舉證責任|主管機關|審查標準|法定刑|程序要件|"
-    r"賠償範圍|監理機制|授權依據|處罰範圍|義務|門檻|指標|\d+(?:\.\d+)?%)"
+    r"(第\d+條|判決|裁定|釋字|從屬性|條款|規定|構成要件|保護法益|舉證責任|主管機關|"
+    r"審查標準|法定刑|程序要件|賠償範圍|監理機制|授權依據|處罰範圍|義務|門檻|指標|\d+(?:\.\d+)?%)"
 )
 
 # R4: Authority stacking & missing own legal analysis
 R4_AUTHORITY_RE = re.compile(
     r"(?:(?:最高法院|最高行政法院|臺灣高等法院|高等法院|地方法院|憲法法庭|智慧財產及商業法院|懲戒法院)?"
-    r"\d{2,3}年度.{1,8}字第\d+號(?:判決|裁定)?|"
+    r"\d{2,3}年度?.{1,8}字第\d+號(?:判決|裁定)?|"
+    r"(?:最高法院|最高行政法院|臺灣高等法院|高等法院|地方法院)"
+    r"\d{2,3}(?:台上|台抗|台簡|台非|上字|勞上|訴字|判字|裁字|簡上|易字|矚上)\d+(?:號)?(?:判決|裁定)?|"
     r"(?:司法院)?釋字第\d+號(?:解釋)?|"
     r"憲判字第\d+號|"
     r"大法庭(?:裁定)?|"
@@ -781,61 +872,55 @@ R6_LIMITATION_RE = re.compile(
     r"(研究限制|(?:本文|本報告|本研究)(?:之|的)?限制|研究範圍(?:之|的)?限制|"
     r"(?:受)?限於(?:篇幅|時間|資料|語言|能力|樣本|研究範圍|研究條件)|"
     r"(?:本文|本報告|本研究).{0,14}(?:未能|無法|尚難)(?:納入|涵蓋|深入探討|觸及|全面檢視|完整分析)|"
-    r"(?:未來|後續)研究.{0,14}(?:限制|補足|彌補|克服|有待進一步|深入探討))"
+    r"(?:未來|後續)研究.{0,14}(?:限制|補足|彌補|克服|有待進一步(?:補足|彌補|克服)))"
 )
 R6_INTRO_SCOPE_RE = re.compile(r"(研究範圍|研究限制|本文範圍|研究方法|研究界限)")
 
 # R7: Foreign-language translation verifiability & comparative-law rationale
-JURISDICTION_SPECS: list[tuple[str, set[str], re.Pattern[str], re.Pattern[str], bool]] = [
-    # (label, acceptable_langs, mention_re, original_anchor_re, is_outlier)
+JURISDICTION_SPECS: list[tuple[str, set[str], re.Pattern[str], re.Pattern[str]]] = [
+    # (label, acceptable_langs, mention_re, original_anchor_re)
     (
         "德國法",
         {"de"},
         re.compile(r"(德國法|德國刑法|德國民法|德國銀行法|德國基本法|德國聯邦|德國實務|德國學說|\bBGB\b|\bStGB\b|\bKWG\b|\bBGH\b|\bBVerfG\b)"),
         re.compile(r"(\b(?:BGB|StGB|KWG|GG|BGH|BVerfG|Abs\.|Rn\.|NJW|JZ|ZAG)\b|§\s*\d+)"),
-        False,
     ),
     (
         "日本法",
         {"ja"},
         re.compile(r"(日本法|日本刑法|日本民法|日本銀行法|日本實務|日本學說|日本最高裁判所|日本資金決濟法)"),
         re.compile(r"(最高裁|判時|判タ|民集|刑集|[\u3040-\u30ff]{2,})"),
-        False,
     ),
     (
         "法國法",
         {"fr"},
         re.compile(r"(法國法|法國刑法|法國民法|法國憲法委員會|Cour de cassation)"),
         re.compile(r"\b(?:Code civil|Code pénal|Cour de cassation|Conseil constitutionnel|art\.)\b"),
-        False,
     ),
     (
         "韓國法",
         {"ko"},
         re.compile(r"(韓國法|南韓法|韓國刑法|韓國民法|韓國憲法法院|韓國實務)"),
         re.compile(r"([\uac00-\ud7a3]{2,}|대법원|헌법재판소)"),
-        False,
     ),
     (
         "瑞士法",
         {"de", "fr"},
         re.compile(r"(瑞士法|瑞士民法|瑞士債務法|瑞士刑法)"),
         re.compile(r"\b(?:ZGB|OR|StGB|BGE|Art\.)\b"),
-        False,
     ),
     (
         "英美／歐盟法",
         {"en"},
         re.compile(r"(美國法|英國法|美國聯邦|英國普通法|歐盟法|歐盟指令|歐盟規則)"),
         re.compile(r"\b(?:U\.S\.C\.|U\.S\.|F\.\d+d|Act|Directive|Regulation|GDPR|PSD2|v\.)\b"),
-        False,
     ),
 ]
 R7_OUTLIER_RE = re.compile(
     r"(奈及利亞|尼日利亞|肯亞|南非|巴西|阿根廷|墨西哥|俄羅斯|土耳其|伊朗|印尼|越南|泰國|印度|沙烏地|巴基斯坦)"
     r"(?:法|刑法|民法|憲法|法院|法制|制度|規範|立法|實務|銀行法|條文)"
 )
-R7_SECONDARY_RE = re.compile(r"(轉引自|參見.{1,16}(?:著|撰|譯)|國內文獻|中文文獻|二手文獻)")
+R7_SECONDARY_RE = re.compile(r"(轉引自|參見.{1,16}(?:著|撰|譯)|國內文獻|國內學說|中文文獻|二手文獻)")
 R7_RATIONALE_RE = re.compile(
     r"(選取.{0,14}(?:作為)?比較|選擇.{0,14}(?:法制|作為比較|之理由)|"
     r"比較(?:法|對象).{0,14}(?:選樣|選定|理由|原因)|"
@@ -880,43 +965,60 @@ R9_YEAR_CONTEXT_RE = re.compile(
 R9_ACADEMIC_CITE_CUE_RE = re.compile(
     r"(碩士論文|博士論文|學位論文|期刊|學報|月旦|法學評論|大學|出版社|出版|頁|第\d+期|Vol\.|No\.)"
 )
+R9_HISTORICAL_DOC_RE = re.compile(
+    r"(權利法案|憲法|人權宣言|大憲章|大革命|條約|法典|民法典|刑法典|勅令|律令|憲章|朝代|時期|世紀|獨立宣言|和約)"
+)
 R9_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 R9_ACCESS_DATE_RE = re.compile(r"(瀏覽|檢索|最後瀏覽|查詢日期|accessed|visited)", re.IGNORECASE)
 R9_PAGE_RE = re.compile(r"(頁|p\.\s*\d|pp\.\s*\d|\d+\s*[-–—]\s*\d+)")
 
 
-def audit_paper(
-    doc: PaperDoc,
-    readable_langs: set[str],
-    ignored_rules: set[str],
-) -> tuple[list[Finding], dict[str, object]]:
-    paragraphs = doc.paragraphs
-    headings = doc.headings
-    findings: list[Finding] = []
+def _scan_foreign_jurisdictions(
+    non_ref_paras: Sequence[Paragraph],
+    footnotes: Sequence[str],
+) -> tuple[str, list[dict[str, object]], list[str]]:
+    """Shared comparative-law extractor used by both paper audit (R7) and drill."""
+    full_non_ref_text = "\n".join(p.section_title + "\n" + p.text for p in non_ref_paras)
+    scannable = R7_EXCLUSION_CLAUSE_RE.sub("", full_non_ref_text)
+    anchor_corpus = scannable + ("\n" + "\n".join(footnotes) if footnotes else "")
 
-    def add(f: Finding) -> None:
-        if f.rule_id in ignored_rules or f.rule_id[:2] in ignored_rules:
-            return
-        findings.append(f)
+    detected: list[dict[str, object]] = []
+    for label, req_langs, mention_re, anchor_re in JURISDICTION_SPECS:
+        matches = list(mention_re.finditer(scannable))
+        if not matches:
+            continue
+        detected.append(
+            {
+                "jurisdiction": label,
+                "required_langs": sorted(req_langs),
+                "mentions": len(matches),
+                "sample": matches[0].group(0),
+                "mention_re": mention_re,
+                "has_original_anchor": bool(anchor_re.search(anchor_corpus)),
+            }
+        )
 
-    body_paras = [p for p in paragraphs if p.section_role == "body"]
-    intro_paras = [p for p in paragraphs if p.section_role == "intro"]
-    conclusion_paras = [p for p in paragraphs if p.section_role == "conclusion"]
-    non_ref_paras = [p for p in paragraphs if p.section_role != "references"]
+    outliers = [m.group(0) for m in R7_OUTLIER_RE.finditer(scannable)]
+    return full_non_ref_text, detected, outliers
 
-    # Track R4 & R8 aggregate counts
-    summary_para_count = 0
-    analysis_para_count = 0
-    cliche_pair_hits = 0
-    cliche_filler_hits = 0
-    cliche_opener_hits = 0
-    direction_filler_hits = 0
-    buzzword_hits = 0
-    firstly_hits = 0
-    bold_lead_hits = 0
-    body_bullet_count = 0
 
-    # --- Per-paragraph checks ---
+def _audit_paper_paragraphs(
+    paragraphs: Sequence[Paragraph],
+    add: object,
+) -> dict[str, int]:
+    counts = {
+        "summary_para_count": 0,
+        "analysis_para_count": 0,
+        "cliche_pair_hits": 0,
+        "cliche_filler_hits": 0,
+        "cliche_opener_hits": 0,
+        "direction_filler_hits": 0,
+        "buzzword_hits": 0,
+        "firstly_hits": 0,
+        "bold_lead_hits": 0,
+        "body_bullet_count": 0,
+    }
+
     for idx, p in enumerate(paragraphs):
         if p.section_role == "references":
             continue
@@ -987,9 +1089,9 @@ def audit_paper(
                         )
                     )
 
-        # R3: Vague comparative / ungrounded differences
-        m_vague = R3_VAGUE_DIFF_RE.search(p.text)
-        if m_vague:
+        # R3: Vague comparative claims (BLOCK if ungrounded) vs single-entity degree hedges (WARN only if unanchored)
+        m_cmp = R3_VAGUE_COMPARE_RE.search(p.text)
+        if m_cmp:
             has_contrast = bool(R3_PAIRED_CONTRAST_RE.search(p.text))
             has_anchor = bool(R3_CONCRETE_ANCHOR_RE.search(p.text))
             if not (has_contrast and has_anchor):
@@ -998,7 +1100,7 @@ def audit_paper(
                         rule_id="R3A",
                         severity="BLOCK",
                         location=loc,
-                        message=f"用語籠統（「{m_vague.group(0)}」），未於同段具體交代構成要件、規範標準或制度差異",
+                        message=f"用語籠統（「{m_cmp.group(0)}」），未於同段具體交代構成要件、規範標準或制度差異",
                         excerpt=trim_excerpt(p.text),
                         fix="改寫為具體對照：明確列出兩者在保護法益、構成要件、主管機關、舉證責任或救濟門檻上的差異點。",
                     )
@@ -1009,23 +1111,36 @@ def audit_paper(
                         rule_id="R3B",
                         severity="WARN",
                         location=loc,
-                        message=f"含籠統概括詞（「{m_vague.group(0)}」），建議直接以具體差異軸線取代",
-                        excerpt=trim_excerpt(m_vague.group(0)),
+                        message=f"含籠統概括詞（「{m_cmp.group(0)}」），建議直接以具體差異軸線取代",
+                        excerpt=trim_excerpt(m_cmp.group(0)),
                         fix="刪去空泛標籤，直接點出核心差異面向。",
                     )
                 )
+        else:
+            m_deg = R3_VAGUE_DEGREE_RE.search(p.text)
+            if m_deg and not R3_CONCRETE_ANCHOR_RE.search(p.text):
+                add(
+                    Finding(
+                        rule_id="R3B",
+                        severity="WARN",
+                        location=loc,
+                        message=f"含模糊程度用語（「{m_deg.group(0)}」），同段未見具體條文、裁判或實證依據",
+                        excerpt=trim_excerpt(p.text),
+                        fix="補上具體條文、指標、案件事實或影響範圍，避免停留在抽象程度描述。",
+                    )
+                )
 
-        # R4: Body authority stacking & analysis density
+        # R4 & R8 body metrics
         if p.section_role == "body":
             authorities = R4_AUTHORITY_RE.findall(p.text)
             has_analysis = bool(R4_ANALYSIS_RE.search(p.text))
             has_summary = bool(R4_SUMMARY_RE.search(p.text))
             if has_analysis:
-                analysis_para_count += 1
+                counts["analysis_para_count"] += 1
             if has_summary or authorities:
-                summary_para_count += 1
+                counts["summary_para_count"] += 1
 
-            if len(authorities) >= 3 and (p.char_count / len(authorities) < 110 or not has_analysis):
+            if len(authorities) >= 3 and not has_analysis:
                 add(
                     Finding(
                         rule_id="R4A",
@@ -1036,19 +1151,40 @@ def audit_paper(
                         fix="改為精選 1–2 件關鍵代表判決，先說明案情爭點與法院推論理由，再提出本文的法律評析與立場。",
                     )
                 )
+            elif len(authorities) >= 4 and (p.char_count / len(authorities)) < 85:
+                add(
+                    Finding(
+                        rule_id="R4A",
+                        severity="BLOCK",
+                        location=loc,
+                        message=f"單段密集並列 {len(authorities)} 項判決／座談會／函釋（平均每案僅 {p.char_count // len(authorities)} 字），疑似資料堆積",
+                        excerpt=trim_excerpt(p.text),
+                        fix="改為精選 1–2 件關鍵代表判決深入拆解，其餘僅列於註腳參照。",
+                    )
+                )
+            elif len(authorities) == 3 and has_analysis and (p.char_count / len(authorities)) < 75:
+                add(
+                    Finding(
+                        rule_id="R4A",
+                        severity="WARN",
+                        location=loc,
+                        message=f"單段提及 {len(authorities)} 項裁判／法源且篇幅偏精簡，請確認非堆砌案號（若為同案歷審沿革可略過）",
+                        excerpt=trim_excerpt(p.text),
+                        fix="若屬不同案件並列，建議精選核心判決拉開評析篇幅。",
+                    )
+                )
 
-            # R4B: Unresolved school-of-thought listing (肯定說/否定說 or 甲說/乙說)
             lists_schools = (
                 ("肯定說" in p.text and "否定說" in p.text)
                 or ("甲說" in p.text and "乙說" in p.text)
             )
             if lists_schools:
-                next_has_analysis = (
-                    idx + 1 < len(paragraphs)
-                    and paragraphs[idx + 1].section_role == "body"
-                    and bool(R4_ANALYSIS_RE.search(paragraphs[idx + 1].text))
+                lookahead_has_analysis = any(
+                    paragraphs[j].section_role == "body"
+                    and bool(R4_ANALYSIS_RE.search(paragraphs[j].text))
+                    for j in range(idx + 1, min(len(paragraphs), idx + 3))
                 )
-                if not has_analysis and not next_has_analysis:
+                if not has_analysis and not lookahead_has_analysis:
                     add(
                         Finding(
                             rule_id="R4B",
@@ -1060,18 +1196,17 @@ def audit_paper(
                         )
                     )
 
-            # R8 aggregates in body
             if p.is_bullet:
-                body_bullet_count += 1
+                counts["body_bullet_count"] += 1
             if BOLD_LEAD_IN_RE.match(p.raw_text):
-                bold_lead_hits += 1
-            cliche_pair_hits += len(R8_CLICHE_PAIR_RE.findall(p.text))
-            cliche_filler_hits += len(R8_CLICHE_FILLER_RE.findall(p.text))
-            direction_filler_hits += len(R8_DIRECTION_FILLER_RE.findall(p.text))
-            buzzword_hits += len(R8_BUZZWORD_RE.findall(p.text))
-            firstly_hits += len(R8_FIRSTLY_RE.findall(p.text))
+                counts["bold_lead_hits"] += 1
+            counts["cliche_pair_hits"] += len(R8_CLICHE_PAIR_RE.findall(p.text))
+            counts["cliche_filler_hits"] += len(R8_CLICHE_FILLER_RE.findall(p.text))
+            counts["direction_filler_hits"] += len(R8_DIRECTION_FILLER_RE.findall(p.text))
+            counts["buzzword_hits"] += len(R8_BUZZWORD_RE.findall(p.text))
+            counts["firstly_hits"] += len(R8_FIRSTLY_RE.findall(p.text))
             if R8_CLICHE_OPENER_RE.match(p.text):
-                cliche_opener_hits += 1
+                counts["cliche_opener_hits"] += 1
 
         # R6: Research limitations in conclusion
         if p.section_role == "conclusion":
@@ -1102,7 +1237,128 @@ def audit_paper(
                     )
                 )
 
-    # Check conclusion section titles themselves for R6A (e.g., heading "二、研究限制")
+    return counts
+
+
+def _audit_paper_comparative_law(
+    non_ref_paras: Sequence[Paragraph],
+    headings: Sequence[Heading],
+    footnotes: Sequence[str],
+    readable_langs: set[str],
+    add: object,
+) -> None:
+    full_non_ref_text, detected, outliers = _scan_foreign_jurisdictions(non_ref_paras, footnotes)
+    has_comp_rationale = bool(R7_RATIONALE_RE.search(full_non_ref_text))
+
+    for item in detected:
+        label = str(item["jurisdiction"])
+        req_langs = set(item["required_langs"])  # type: ignore[arg-type]
+        mention_count = int(item["mentions"])  # type: ignore[arg-type]
+        sample = str(item["sample"])
+        mention_re: re.Pattern[str] = item["mention_re"]  # type: ignore[assignment]
+        has_orig_anchor = bool(item["has_original_anchor"])
+        can_read = bool(readable_langs.intersection(req_langs))
+
+        if not can_read:
+            dedicated_heading = any(
+                h.role != "references" and mention_re.search(h.title) for h in headings
+            )
+            mention_paras = [
+                p for p in non_ref_paras if mention_re.search(R7_EXCLUSION_CLAUSE_RE.sub("", p.text))
+            ]
+            attributed_paras = [
+                p for p in mention_paras if R7_SECONDARY_RE.search(p.text)
+            ]
+            is_secondary_only = (
+                not dedicated_heading
+                and bool(attributed_paras)
+                and (
+                    len(attributed_paras) == len(mention_paras)
+                    or (mention_count <= 3 and len(attributed_paras) * 2 >= max(1, len(mention_paras)))
+                )
+            )
+            if is_secondary_only:
+                add(
+                    Finding(
+                        rule_id="R7A",
+                        severity="WARN",
+                        location=f"比較法（{label}）",
+                        message=f"轉引提及 {label}（需能閱讀 {'/'.join(sorted(req_langs))} 原文），目前可核對語言為 {','.join(sorted(readable_langs))}",
+                        excerpt=trim_excerpt(sample),
+                        fix="請確認係明確轉引自經查核之中文／英文二手文獻，勿以 AI 直接翻譯無法核對之原文文獻。",
+                    )
+                )
+            else:
+                add(
+                    Finding(
+                        rule_id="R7A",
+                        severity="BLOCK",
+                        location=f"比較法（{label}）",
+                        message=f"分析 {label}（出現 {mention_count} 次，需能閱讀 {'/'.join(sorted(req_langs))} 原文），但未列於可核對語言（{','.join(sorted(readable_langs))}）",
+                        excerpt=trim_excerpt(sample),
+                        fix=f"若能直讀 {'/'.join(sorted(req_langs))} 原文並已核對，請以 --readable-langs 補上；否則請刪去直接外法翻譯，或改為明確標註轉引之可信中／英文二手文獻。",
+                    )
+                )
+
+        if mention_count >= 3 and not has_comp_rationale:
+            add(
+                Finding(
+                    rule_id="R7B",
+                    severity="WARN",
+                    location=f"比較法（{label}）",
+                    message=f"多次援引 {label}（{mention_count} 次），但未見比較法選樣理由說明",
+                    excerpt=trim_excerpt(sample),
+                    fix="於緒論或比較法章首交代為何選取該國法制（如法制繼受脈絡、規範模式對照價值）。",
+                )
+            )
+
+        if mention_count >= 3 and not has_orig_anchor:
+            add(
+                Finding(
+                    rule_id="R7C",
+                    severity="WARN",
+                    location=f"比較法（{label}）",
+                    message=f"篇幅涉及 {label}（{mention_count} 次）卻未見任何原文條文／判例／術語錨點",
+                    excerpt=trim_excerpt(sample),
+                    fix="補註關鍵原文條文、裁判字號或原文專有名詞並逐一核對原始文獻，避免 AI 二手編造。",
+                )
+            )
+
+    if outliers:
+        sample = outliers[0]
+        if not has_comp_rationale:
+            add(
+                Finding(
+                    rule_id="R7B",
+                    severity="BLOCK",
+                    location=f"比較法選樣（{sample}）",
+                    message=f"出現非常規比較法樣本「{sample}」，且全文未交代選樣正當性與原文查證來源",
+                    excerpt=sample,
+                    fix="立即核查是否為 AI 亂找之離題比較法；若確有研究必要，須明述選樣理由並確認已核對官方原文法源。",
+                )
+            )
+        else:
+            add(
+                Finding(
+                    rule_id="R7B",
+                    severity="WARN",
+                    location=f"比較法選樣（{sample}）",
+                    message=f"引用非常規比較法樣本「{sample}」，請再次確認選樣正當性與一手原文真確性",
+                    excerpt=sample,
+                    fix="確認非 AI 搜尋湊數，並可於口頭報告時清楚回答為何選此國家。",
+                )
+            )
+
+
+def _audit_paper_structure_and_style(
+    doc: PaperDoc,
+    intro_paras: Sequence[Paragraph],
+    body_paras: Sequence[Paragraph],
+    conclusion_paras: Sequence[Paragraph],
+    counts: dict[str, int],
+    findings: list[Finding],
+    add: object,
+) -> None:
     seen_concl_titles: set[str] = set()
     for p in conclusion_paras:
         if p.section_title not in seen_concl_titles and R6_LIMITATION_RE.search(p.section_title):
@@ -1118,7 +1374,6 @@ def audit_paper(
                 )
             )
 
-    # R6B: If R6A fired and intro has no scope/limitations section, add pointer
     if any(f.rule_id == "R6A" for f in findings):
         intro_text = "\n".join(p.section_title + " " + p.text for p in intro_paras)
         if not R6_INTRO_SCOPE_RE.search(intro_text):
@@ -1133,7 +1388,8 @@ def audit_paper(
                 )
             )
 
-    # R4C: Document-level analytical density gate
+    summary_para_count = counts["summary_para_count"]
+    analysis_para_count = counts["analysis_para_count"]
     if len(body_paras) >= 4:
         if summary_para_count >= 2 and analysis_para_count == 0:
             add(
@@ -1158,164 +1414,30 @@ def audit_paper(
                 )
             )
 
-    # R7: Foreign-language verifiability & comparative-law selection rationale
-    full_non_ref_text = "\n".join(p.section_title + "\n" + p.text for p in non_ref_paras)
-    r7_scannable_text = R7_EXCLUSION_CLAUSE_RE.sub("", full_non_ref_text)
-    has_comp_rationale = bool(R7_RATIONALE_RE.search(full_non_ref_text))
-
-    for label, req_langs, mention_re, anchor_re, _ in JURISDICTION_SPECS:
-        matches = list(mention_re.finditer(r7_scannable_text))
-        if not matches:
-            continue
-        mention_count = len(matches)
-        can_read = bool(readable_langs.intersection(req_langs))
-        has_secondary_attr = bool(R7_SECONDARY_RE.search(r7_scannable_text))
-        has_orig_anchor = bool(anchor_re.search(r7_scannable_text))
-
-        if not can_read:
-            if mention_count == 1 and has_secondary_attr:
-                add(
-                    Finding(
-                        rule_id="R7A",
-                        severity="WARN",
-                        location=f"比較法（{label}）",
-                        message=f"提及 {label}（需能閱讀 {'/'.join(sorted(req_langs))} 原文），目前可核對語言為 {','.join(sorted(readable_langs))}",
-                        excerpt=trim_excerpt(matches[0].group(0)),
-                        fix="請確認係明確轉引自經查核之中文／英文二手文獻，勿以 AI 直接翻譯無法核對之原文文獻。",
-                    )
-                )
-            else:
-                add(
-                    Finding(
-                        rule_id="R7A",
-                        severity="BLOCK",
-                        location=f"比較法（{label}）",
-                        message=f"分析 {label}（出現 {mention_count} 次，需能閱讀 {'/'.join(sorted(req_langs))} 原文），但未列於可核對語言（{','.join(sorted(readable_langs))}）",
-                        excerpt=trim_excerpt(matches[0].group(0)),
-                        fix=f"若能直讀 {'/'.join(sorted(req_langs))} 原文並已核對，請以 --readable-langs 補上；否則請刪去直接外法翻譯，或改為明確標註轉引之可信中／英文二手文獻。",
-                    )
-                )
-
-        if mention_count >= 3 and not has_comp_rationale:
+    r8b_checks = [
+        ("cliche_pair_hits", 3, "「不僅……更是……／不是……而是……」AI 對仗句式過密", "改為直接陳述核心論點，避免重複套用英文轉譯對仗模板。"),
+        ("cliche_filler_hits", 3, "「值得注意的是／不可否認的是／綜上所述」等 AI 過渡套語過密", "刪除空洞發語詞，直接以法律邏輯與事實因果承接。"),
+        ("cliche_opener_hits", 3, "多段以「在……背景下／從……角度來看／隨著……發展」機械起段", "改由具體條文、實務爭議或前段推論自然銜接。"),
+        ("direction_filler_hits", 3, "無實質意義的方向性填充語（「在這個議題上／從某種程度上／在台灣脈絡下」）過密", "刪去空洞方向墊片詞，直接指出具體規範、場域或爭點。"),
+        ("buzzword_hits", 4, "高頻 AI 偏好詞（「框架／至關重要／不可或缺」）重複過密", "換為精準的法學或社科名詞，避免通篇套用同組抽象評價詞。"),
+        ("firstly_hits", 4, "本文反覆使用「首先」，易顯段落機械重複", "改以明確層次序號或因果轉折承接，避免每段都從「首先」起手。"),
+    ]
+    for key, threshold, msg_head, fix in r8b_checks:
+        hits = counts[key]
+        if hits >= threshold:
             add(
                 Finding(
-                    rule_id="R7B",
+                    rule_id="R8B",
                     severity="WARN",
-                    location=f"比較法（{label}）",
-                    message=f"多次援引 {label}（{mention_count} 次），但未見比較法選樣理由說明",
-                    excerpt=trim_excerpt(matches[0].group(0)),
-                    fix="於緒論或比較法章首交代為何選取該國法制（如法制繼受脈絡、規範模式對照價值）。",
+                    location="全文本文",
+                    message=f"{msg_head}（共 {hits} 次）",
+                    excerpt=f"累計 {hits} 次",
+                    fix=fix,
                 )
             )
 
-        if mention_count >= 3 and not has_orig_anchor:
-            add(
-                Finding(
-                    rule_id="R7C",
-                    severity="WARN",
-                    location=f"比較法（{label}）",
-                    message=f"篇幅涉及 {label}（{mention_count} 次）卻未見任何原文條文／判例／術語錨點",
-                    excerpt=trim_excerpt(matches[0].group(0)),
-                    fix="補註關鍵原文條文、裁判字號或原文專有名詞並逐一核對原始文獻，避免 AI 二手編造。",
-                )
-            )
-
-    # Outlier comparative-law jurisdictions requiring explicit selection rationale
-    outlier_matches = list(R7_OUTLIER_RE.finditer(r7_scannable_text))
-    if outlier_matches:
-        sample = outlier_matches[0].group(0)
-        if not has_comp_rationale:
-            add(
-                Finding(
-                    rule_id="R7B",
-                    severity="BLOCK",
-                    location=f"比較法選樣（{sample}）",
-                    message=f"出現非常規比較法樣本「{sample}」，且全文未交代選樣正當性與原文查證來源",
-                    excerpt=sample,
-                    fix="立即核查是否為 AI 亂找之離題比較法；若確有研究必要，須明述選樣理由並確認已核對官方原文法源。",
-                )
-            )
-        else:
-            add(
-                Finding(
-                    rule_id="R7B",
-                    severity="WARN",
-                    location=f"比較法選樣（{sample}）",
-                    message=f"引用非常規比較法樣本「{sample}」，請再次確認選樣正當性與一手原文真確性",
-                    excerpt=sample,
-                    fix="確認非 AI 搜尋湊數，並可於口頭報告時清楚回答為何選此國家。",
-                )
-            )
-
-    # R8B: Rhetorical AI cliché & directional filler frequency
-    if cliche_pair_hits >= 3:
-        add(
-            Finding(
-                rule_id="R8B",
-                severity="WARN",
-                location="全文本文",
-                message=f"「不僅……更是……／不是……而是……」AI 對仗句式過密（共 {cliche_pair_hits} 次）",
-                excerpt=f"累計 {cliche_pair_hits} 次",
-                fix="改為直接陳述核心論點，避免重複套用英文轉譯對仗模板。",
-            )
-        )
-    if cliche_filler_hits >= 3:
-        add(
-            Finding(
-                rule_id="R8B",
-                severity="WARN",
-                location="全文本文",
-                message=f"「值得注意的是／不可否認的是／綜上所述」等 AI 過渡套語過密（共 {cliche_filler_hits} 次）",
-                excerpt=f"累計 {cliche_filler_hits} 次",
-                fix="刪除空洞發語詞，直接以法律邏輯與事實因果承接。",
-            )
-        )
-    if cliche_opener_hits >= 3:
-        add(
-            Finding(
-                rule_id="R8B",
-                severity="WARN",
-                location="全文本文",
-                message=f"多段以「在……背景下／從……角度來看／隨著……發展」機械起段（共 {cliche_opener_hits} 次）",
-                excerpt=f"累計 {cliche_opener_hits} 次",
-                fix="改由具體條文、實務爭議或前段推論自然銜接。",
-            )
-        )
-    if direction_filler_hits >= 3:
-        add(
-            Finding(
-                rule_id="R8B",
-                severity="WARN",
-                location="全文本文",
-                message=f"無實質意義的方向性填充語（「在這個議題上／從某種程度上／在台灣脈絡下」）過密（共 {direction_filler_hits} 次）",
-                excerpt=f"累計 {direction_filler_hits} 次",
-                fix="刪去空洞方向墊片詞，直接指出具體規範、場域或爭點。",
-            )
-        )
-    if buzzword_hits >= 4:
-        add(
-            Finding(
-                rule_id="R8B",
-                severity="WARN",
-                location="全文本文",
-                message=f"高頻 AI 偏好詞（「框架／至關重要／不可或缺」）重複過密（共 {buzzword_hits} 次）",
-                excerpt=f"累計 {buzzword_hits} 次",
-                fix="換為精準的法學或社科名詞，避免通篇套用同組抽象評價詞。",
-            )
-        )
-    if firstly_hits >= 4:
-        add(
-            Finding(
-                rule_id="R8B",
-                severity="WARN",
-                location="全文本文",
-                message=f"本文反覆使用「首先」（共 {firstly_hits} 次），易顯段落機械重複",
-                excerpt=f"累計 {firstly_hits} 次",
-                fix="改以明確層次序號或因果轉折承接，避免每段都從「首先」起手。",
-            )
-        )
-
-    # R8C: Bullet-list essay syndrome
+    body_bullet_count = counts["body_bullet_count"]
+    bold_lead_hits = counts["bold_lead_hits"]
     if body_paras:
         bullet_ratio = body_bullet_count / len(body_paras)
         if bold_lead_hits >= 4 or (body_bullet_count >= 6 and bullet_ratio > 0.40):
@@ -1341,8 +1463,7 @@ def audit_paper(
                 )
             )
 
-    # R8D: Colon in chapter/section headings (notorious AI "Title: Subtitle" habit in Chinese papers)
-    for h in headings:
+    for h in doc.headings:
         if h.role == "references":
             continue
         if R8_HEADING_COLON_RE.search(h.title):
@@ -1357,7 +1478,6 @@ def audit_paper(
                 )
             )
 
-    # R8E: Formulaic main document title suffix ("……之研究" / "以……為中心之探討")
     if doc.doc_title and R8_TITLE_CLICHE_RE.search(doc.doc_title):
         add(
             Finding(
@@ -1370,29 +1490,64 @@ def audit_paper(
             )
         )
 
-    # R9A: Implausible or hallucinated publication year in citations / references
-    max_valid_year = datetime.now().year + 1
-    for p in paragraphs:
-        is_ref_or_cite = p.section_role == "references" or bool(R9_ACADEMIC_CITE_CUE_RE.search(p.text))
-        if not is_ref_or_cite:
-            continue
-        for m_yr in R9_YEAR_CONTEXT_RE.finditer(p.text):
-            yr = int(m_yr.group(1))
-            if (yr < 1800 and yr >= 1000) or yr > max_valid_year:
+
+def _check_implausible_years(
+    text: str,
+    location: str,
+    is_ref_or_footnote: bool,
+    max_valid_year: int,
+    add: object,
+) -> None:
+    for m_yr in R9_YEAR_CONTEXT_RE.finditer(text):
+        yr = int(m_yr.group(1))
+        if yr > max_valid_year:
+            add(
+                Finding(
+                    rule_id="R9A",
+                    severity="BLOCK",
+                    location=location,
+                    message=f"引註或參考文獻出現未來出版年份（{yr} 年），高度疑似 AI 虛構書目或年代錯置",
+                    excerpt=trim_excerpt(text),
+                    fix="立即回到原始資料庫（華藝／月旦／法源／Google Scholar）逐筆核查該文獻是否存在及正確出版年份。",
+                )
+            )
+            return
+        if 1000 <= yr < 1800:
+            prefix = text[max(0, m_yr.start() - 18) : m_yr.start()]
+            if R9_HISTORICAL_DOC_RE.search(prefix):
+                continue
+            window = text[max(0, m_yr.start() - 35) : min(len(text), m_yr.end() + 35)]
+            if is_ref_or_footnote or R9_ACADEMIC_CITE_CUE_RE.search(window):
                 add(
                     Finding(
                         rule_id="R9A",
                         severity="BLOCK",
-                        location=f"{p.section_title} > 第{p.index}段",
+                        location=location,
                         message=f"引註或參考文獻出現異常出版年份（{yr} 年），高度疑似 AI 虛構書目或年代錯置",
-                        excerpt=trim_excerpt(p.text),
+                        excerpt=trim_excerpt(text),
                         fix="立即回到原始資料庫（華藝／月旦／法源／Google Scholar）逐筆核查該文獻是否存在及正確出版年份。",
                     )
                 )
-                break
+                return
 
-    # R9B: Reference section verifiability anchors (access dates on URLs & page numbers)
-    ref_paras = [p for p in paragraphs if p.section_role == "references"]
+
+def _audit_paper_citations_and_hierarchy(doc: PaperDoc, add: object) -> None:
+    max_valid_year = datetime.now().year + 1
+
+    for p in doc.paragraphs:
+        is_ref = p.section_role == "references"
+        if is_ref or R9_ACADEMIC_CITE_CUE_RE.search(p.text):
+            _check_implausible_years(
+                p.text, f"{p.section_title} > 第{p.index}段", is_ref, max_valid_year, add
+            )
+
+    for fn_idx, fn_text in enumerate(doc.footnotes, start=1):
+        if R9_ACADEMIC_CITE_CUE_RE.search(fn_text):
+            _check_implausible_years(
+                fn_text, f"註腳 #{fn_idx}", True, max_valid_year, add
+            )
+
+    ref_paras = [p for p in doc.paragraphs if p.section_role == "references"]
     if ref_paras:
         ref_full = "\n".join(p.text for p in ref_paras)
         url_paras = [p for p in ref_paras if R9_URL_RE.search(p.text)]
@@ -1421,8 +1576,7 @@ def audit_paper(
                 )
             )
 
-    # R9C: Mixed top-level Taiwanese heading numbering styles (壹、 vs 第一章)
-    non_ref_headings = [h.title for h in headings if h.role != "references"]
+    non_ref_headings = [h.title for h in doc.headings if h.role != "references"]
     has_formal_cn = any(re.match(r"^[壹貳參肆伍陸柒捌玖拾][、．.\s]", t) for t in non_ref_headings)
     has_chapter_cn = any(re.match(r"^第[一二三四五六七八九十百]+章", t) for t in non_ref_headings)
     if has_formal_cn and has_chapter_cn:
@@ -1437,14 +1591,61 @@ def audit_paper(
             )
         )
 
+
+def audit_paper(
+    doc: PaperDoc,
+    readable_langs: set[str],
+    ignored_rules: set[str],
+) -> tuple[list[Finding], dict[str, object]]:
+    findings: list[Finding] = []
+
+    def add(f: Finding) -> None:
+        if f.rule_id in ignored_rules or f.rule_id[:2] in ignored_rules:
+            return
+        findings.append(f)
+
+    if not doc.paragraphs:
+        add(
+            Finding(
+                rule_id="R0",
+                severity="BLOCK",
+                location="報告全檔",
+                message="未解析到任何正文段落（可能為空檔、純圖片掃描檔或全篇內容皆位於表格內）",
+                excerpt="（未解析到正文段落）",
+                fix="確認檔案含可選取正文；若為掃描檔請先執行文字辨識後再檢查。",
+            )
+        )
+        return findings, {
+            "total_paragraphs": 0,
+            "total_headings": len(doc.headings),
+            "intro_paragraphs": 0,
+            "body_paragraphs": 0,
+            "conclusion_paragraphs": 0,
+            "summary_or_authority_paragraphs": 0,
+            "analysis_paragraphs": 0,
+            "readable_langs": sorted(readable_langs),
+        }
+
+    intro_paras = [p for p in doc.paragraphs if p.section_role == "intro"]
+    body_paras = [p for p in doc.paragraphs if p.section_role == "body"]
+    conclusion_paras = [p for p in doc.paragraphs if p.section_role == "conclusion"]
+    non_ref_paras = [p for p in doc.paragraphs if p.section_role != "references"]
+
+    counts = _audit_paper_paragraphs(doc.paragraphs, add)
+    _audit_paper_comparative_law(non_ref_paras, doc.headings, doc.footnotes, readable_langs, add)
+    _audit_paper_structure_and_style(
+        doc, intro_paras, body_paras, conclusion_paras, counts, findings, add
+    )
+    _audit_paper_citations_and_hierarchy(doc, add)
+
     stats = {
-        "total_paragraphs": len(paragraphs),
-        "total_headings": len(headings),
+        "total_paragraphs": len(doc.paragraphs),
+        "total_headings": len(doc.headings),
         "intro_paragraphs": len(intro_paras),
         "body_paragraphs": len(body_paras),
         "conclusion_paragraphs": len(conclusion_paras),
-        "summary_or_authority_paragraphs": summary_para_count,
-        "analysis_paragraphs": analysis_para_count,
+        "summary_or_authority_paragraphs": counts["summary_para_count"],
+        "analysis_paragraphs": counts["analysis_para_count"],
         "readable_langs": sorted(readable_langs),
     }
     return findings, stats
@@ -1752,20 +1953,17 @@ def extract_drill_targets(
             elif p.section_role == "conclusion" and len(conclusion_claims) < 3:
                 conclusion_claims.append({"location": loc, "excerpt": trim_excerpt(p.text, 90)})
 
-        full_text = "\n".join(p.section_title + "\n" + p.text for p in non_ref)
-        scannable = R7_EXCLUSION_CLAUSE_RE.sub("", full_text)
-        for label, req_langs, mention_re, anchor_re, _ in JURISDICTION_SPECS:
-            matches = mention_re.findall(scannable)
-            if matches:
-                foreign_jurisdictions.append(
-                    {
-                        "jurisdiction": label,
-                        "required_langs": sorted(req_langs),
-                        "mentions": len(matches),
-                        "has_original_anchor": bool(anchor_re.search(scannable)),
-                    }
-                )
-        for m in R7_OUTLIER_RE.findall(scannable):
+        _, detected_jurs, outliers = _scan_foreign_jurisdictions(non_ref, paper_doc.footnotes)
+        for item in detected_jurs:
+            foreign_jurisdictions.append(
+                {
+                    "jurisdiction": item["jurisdiction"],
+                    "required_langs": item["required_langs"],
+                    "mentions": item["mentions"],
+                    "has_original_anchor": item["has_original_anchor"],
+                }
+            )
+        for m in outliers:
             if not any(f["jurisdiction"] == m for f in foreign_jurisdictions):
                 foreign_jurisdictions.append(
                     {
@@ -2101,6 +2299,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "slides":
             if not args.file.is_file():
                 raise FileNotFoundError(f"File not found: {args.file}")
+            if args.minutes < 1:
+                raise ValueError("--minutes 必須大於或等於 1")
             slides = load_slides(args.file)
             paper_paras = load_paper(args.paper).paragraphs if args.paper else None
             findings, stats = audit_slides(slides, args.minutes, paper_paras, ignored)
@@ -2124,9 +2324,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "drill":
             if not args.file.is_file():
                 raise FileNotFoundError(f"File not found: {args.file}")
+            if args.minutes < 1:
+                raise ValueError("--minutes 必須大於或等於 1")
             paper_path: Path | None = args.paper
             slides_path: Path | None = args.slides
-            if args.file.suffix.lower() == ".pptx":
+            if args.file.suffix.lower() == ".pptx" or (
+                slides_path is None and paper_path is None and _looks_like_markdown_slides(args.file)
+            ):
                 slides_path = slides_path or args.file
             else:
                 paper_path = paper_path or args.file

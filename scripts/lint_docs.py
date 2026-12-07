@@ -100,14 +100,27 @@ HEADING_COLON_RE = re.compile(r"^#{1,6}\s+.*(?:：|(?<!\d)(?<!https)(?<!http):(?
 
 
 def strip_details_preserving_lines(text: str) -> list[tuple[int, str]]:
-    """Return (1-based line_no, line_text) outside <details>...</details> and fenced code blocks."""
+    """Return (1-based line_no, line_text) outside <details> and non-text fenced code blocks.
+
+    User-facing copy-paste prompts in ```text blocks ARE included so D1-D4 catch prompt regressions.
+    """
     out: list[tuple[int, str]] = []
     in_details = False
-    in_code = False
+    in_non_text_code = False
+    in_text_fence = False
     for idx, line in enumerate(text.splitlines(), start=1):
         s = line.strip()
         if s.startswith("```"):
-            in_code = not in_code
+            if in_non_text_code:
+                in_non_text_code = False
+            elif in_text_fence:
+                in_text_fence = False
+            else:
+                lang = s[3:].strip().lower()
+                if lang in {"", "text", "txt"}:
+                    in_text_fence = True
+                else:
+                    in_non_text_code = True
             continue
         if "<details>" in s:
             in_details = True
@@ -115,7 +128,7 @@ def strip_details_preserving_lines(text: str) -> list[tuple[int, str]]:
         if "</details>" in s:
             in_details = False
             continue
-        if in_details or in_code:
+        if in_details or in_non_text_code:
             continue
         out.append((idx, line))
     return out

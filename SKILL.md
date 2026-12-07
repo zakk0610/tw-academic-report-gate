@@ -25,12 +25,14 @@ description: 台灣法律／社會科學報告與口頭簡報的雙模式工具 
 
 ## 模式一｜報告與簡報檢查流程
 
+> **跨平台路徑容錯**：若使用者透過不支援資料夾結構的介面（如部分網頁版 AI）將檔案扁平上傳在同一目錄，直接執行 `python3 verify_report.py` 並讀取同層的參考檔名（如 `oral-defense-drill.md`）即可。
+
 ### 步驟 0｜環境健檢（首次或異常時執行）
 ```bash
 python3 scripts/verify_report.py doctor
 ```
 
-### 步驟 1｜報告驗證（`.md` / `.txt` / `.docx`）
+### 步驟 1｜報告驗證（`.md` / `.txt` / `.docx`，支援 Word 樣式標題、同頁註與 Big5/UTF-8）
 ```bash
 python3 scripts/verify_report.py paper <報告路徑> --readable-langs zh,en
 ```
@@ -42,7 +44,7 @@ python3 scripts/verify_report.py paper <報告路徑> --readable-langs zh,en
 ```bash
 python3 scripts/verify_report.py slides <簡報路徑> --minutes 20 --paper <報告路徑>
 ```
-- 依實際分配時間調整 `--minutes`（如 `15`、`20`、`30`），修正所有 `BLOCK` 後**重跑直到 `Status : PASS`**。
+- 依實際分配時間調整 `--minutes`（須 ≥ 1，如 `15`、`20`、`30`），修正所有 `BLOCK` 後**重跑直到 `Status : PASS`**。
 
 ### 步驟 3｜交稿前教授盲審或進入模式二演練
 腳本全部 `PASS` 後，可依 `references/adversarial-audit.md` 完成交稿前教授盲審清單，或詢問使用者是否進入「模式二｜教授口試模擬演練」。
@@ -55,7 +57,7 @@ python3 scripts/verify_report.py slides <簡報路徑> --minutes 20 --paper <報
    ```bash
    python3 scripts/verify_report.py drill <報告路徑> --slides <簡報路徑> --minutes 20
    ```
-   （僅有報告或僅有簡報時傳單檔即可。）
+   （僅有報告或僅有簡報時傳單檔即可，支援 `.docx`/`.pptx`/`.md`/`.txt`。）
 2. 讀取 `references/oral-defense-drill.md` 並嚴格執行：**一次只問 1 題**（共 5 題）→ 等使用者作答 → 針對弱點**追問 1 輪** → 給出 3 行直白講評（含判定、最大破綻與 60 秒答題骨架）→ 5 題結束後產出「上台急救卡」。
 
 ---
@@ -64,15 +66,16 @@ python3 scripts/verify_report.py slides <簡報路徑> --minutes 20 --paper <報
 
 | 規則碼 | 攔截對象 | 層級 | 處置方向 |
 | :--- | :--- | :---: | :--- |
+| `R0` | 空檔、純圖片掃描檔或無法抽出正文段落 | BLOCK | 確認檔案含可選取正文；掃描檔須先完成文字辨識 |
 | `R1A/R1B` | 段首直接下結論（英文開門見山） | BLOCK / WARN | 改為中文「爭點／脈絡 → 推論理由 → 歸結判斷」 |
 | `R2A/R2B` | 段末制式保留／免責條款 | BLOCK / WARN | 刪除泛泛免責句；真有限界須明寫要件與理由 |
-| `R3A/R3B` | 用語籠統、未交代具體差異 | BLOCK / WARN | 明確列出保護法益、構成要件、主管機關或救濟門檻對照 |
-| `R4A/R4B/R4C` | 裁判／學說堆積、缺自行分析 | BLOCK / WARN | 禁單段並列 ≥3 判決／座談會而不評析；禁只列甲乙說不表態 |
-| `R5A–R5F` | 簡報直抄原文、過密與超時配比 | BLOCK / WARN | 查單頁字密、抄回原文、缺備忘稿、背景／沿革（>25% WARN／>35% BLOCK）、缺架構或結論、講稿超時、抽象標題 |
+| `R3A/R3B` | 比較用語籠統、未交代具體差異 | BLOCK / WARN | 明確列出保護法益、構成要件、主管機關或救濟門檻對照 |
+| `R4A/R4B/R4C` | 裁判／學說堆積、缺自行分析 | BLOCK / WARN | 禁單段無評析並列 ≥3 判決／座談會；禁並列學說卻逾兩段仍不表態 |
+| `R5A–R5F` | 簡報直抄原文、過密與超時配比 | BLOCK / WARN | 查單頁字密（比較表不誤算條列點）、抄回原文、缺備忘稿、背景頁（>25% WARN／>35% BLOCK）、缺架構或結論、講稿超時、抽象標題 |
 | `R6A/R6B` | 結論出現研究限制 | BLOCK / WARN | 研究限制一律放「緒論／研究範圍與限制」，結論嚴禁重提 |
-| `R7A/R7B/R7C` | 無法查核的外文翻譯與離題比較法 | BLOCK / WARN | 核對 `--readable-langs`、比較法選樣正當性與原文錨點 |
-| `R8A–R8E` | 大陸用語、術語誤用、AI 套語、條列正文與標題破綻 | WARN / BLOCK | 校準台灣法律用語、刪 AI 填充詞與套語、禁簡報條列體、禁章節標題用冒號（`R8D` BLOCK）、避主標題套板尾綴（`R8E`） |
-| `R9A–R9C` | 異常書目年份、缺查證錨點與標題層級混用 | BLOCK / WARN | 擋下明顯荒謬／未來年份（`R9A` BLOCK）；補網路瀏覽日與期刊頁碼（`R9B`）；統一標題序號體系（`R9C`） |
+| `R7A/R7B/R7C` | 無法查核的外文翻譯與離題比較法 | BLOCK / WARN | 核對 `--readable-langs`、二手轉引標註、選樣正當性與正文／註腳原文錨點 |
+| `R8A–R8E` | 大陸用語、術語誤用、AI 套語、條列正文與標題破綻 | WARN (`R8A/B/E`) / BLOCK (`R8C/D`) | 校準台灣法律用語、刪 AI 填充詞與套語、禁簡報條列體、禁章節標題用冒號（`R8D` BLOCK）、避主標題套板尾綴（`R8E`） |
+| `R9A–R9C` | 異常書目年份、缺查證錨點與標題層級混用 | BLOCK (`R9A`) / WARN (`R9B/C`) | 擋下正文／註腳／書目異常或未來出版年（排除歷史文獻年分）；補瀏覽日與期刊頁碼；統一標題序號體系 |
 
 ### 依需要載入的參考文件
 - 改寫報告文句與段落結構 → `references/rewrite-patterns.md`

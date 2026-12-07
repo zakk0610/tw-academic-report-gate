@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""End-to-end behavioral test suite for verify_report.py.
+"""End-to-end behavioral test suite for verify_report.py and lint_docs.py.
 
-Uses 100% original synthetic fixtures (Taiwan platform-worker labor-law domain)
-across .md, .docx, and .pptx to verify:
-- True positives for all 8 rule families (R1-R8)
-- True negatives (zero false-positive BLOCKs on well-written TW legal prose & slides)
-- CLI flags (--readable-langs, --minutes, --paper, --strict, --ignore, --json, doctor)
+Uses 100% original synthetic fixtures across .md, .txt, .docx, and .pptx to verify:
+- True positives for all rule families (R0-R9) and doc lint rules (D1-D5)
+- True negatives on realistic Taiwan legal/social-science prose, footnotes, styles, and slide tables
+- CLI flags & boundaries (--readable-langs, --minutes, --paper, --strict, --ignore, --json, drill, doctor)
 """
 
 from __future__ import annotations
@@ -552,6 +551,250 @@ class VerifyReportTests(unittest.TestCase):
             self.assertEqual(code_s, 1)
             self.assertNotIn("8–5 頁", out_s)
             self.assertIn("3–5 頁", out_s)
+
+    def test_realworld_false_positive_and_parser_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+
+            # P0-1: Legitimate historical years (1689/1787/1789) beside journal cues must NOT trigger R9A
+            p_hist = t / "hist.md"
+            p_hist.write_text(
+                "# 憲法財產權保障之歷史脈絡\n\n"
+                "## 壹、緒論\n"
+                "現代憲政財產權保障可追溯至英國權利法案（1689年）、美國聯邦憲法（1787年）與法國人權宣言（1789年），"
+                "詳參臺大法學論叢第50卷第2期，頁12-40。本文分析該演變對我國憲法第15條之影響。\n\n"
+                "## 貳、核心分析\n"
+                "細繹司法院釋字第709號解釋，本文認為憲法財產權保障包含程序保障功能。\n",
+                encoding="utf-8",
+            )
+            c, out, err = run_cli("paper", str(p_hist), "--json")
+            self.assertEqual(c, 0, msg=f"P0-1 false positive: {out}\n{err}")
+
+            # P0-2: Non-comparative legal prose with "產生一定程度的限制" must NOT BLOCK under R3A
+            p_r3 = t / "r3_single.md"
+            p_r3.write_text(
+                "# 演算法派單之勞動契約審查\n\n"
+                "## 壹、實務見解分析\n"
+                "實務上針對外送平台單方停權條款是否侵害勞務自主性，細繹最高行政法院110年度上字第999號判決理由，"
+                "演算法拒單懲罰機制確實對外送員的接單彈性產生一定程度的限制。本文認為此類單方懲戒已具備高度人格從屬性。\n",
+                encoding="utf-8",
+            )
+            c, out, err = run_cli("paper", str(p_r3), "--json")
+            self.assertEqual(c, 0, msg=f"P0-2 false positive: {out}\n{err}")
+
+            # P0-3a: Single case multi-instance history WITH explicit analysis must NOT BLOCK under R4A
+            p_r4a = t / "r4a_inst.md"
+            p_r4a.write_text(
+                "# 演算法停權事件歷審評析\n\n"
+                "## 壹、本案歷審演變與本文評析\n"
+                "本案原經臺灣臺北地方法院109年度勞訴字第100號判決駁回原告請求，嗣經臺灣高等法院110年度勞上字第200號判決廢棄改判，"
+                "最終由最高法院111年度台上字第300號判決維持二審見解。本文認為最高法院著重演算法單方扣款之實質控制，值得肯定，但未就跨平台接單比例劃定審查標準，仍有未盡周延之處。\n",
+                encoding="utf-8",
+            )
+            c, out, err = run_cli("paper", str(p_r4a), "--json")
+            self.assertEqual(c, 0, msg=f"P0-3a false positive: {out}\n{err}")
+
+            # P0-3b: Two-paragraph doctrinal split followed by author stance in 3rd paragraph must NOT BLOCK under R4B
+            p_r4b = t / "r4b_gap.md"
+            p_r4b.write_text(
+                "# 學說爭議分析\n\n"
+                "## 壹、學說見解分歧\n"
+                "學說上就演算法派單是否構成人格從屬，分為肯定說與否定說兩大陣營。\n\n"
+                "肯定說著重平台對接單費率與評分停權之單方決定權；否定說則著重外送員得隨時自由上下線。\n\n"
+                "本文認為應採肯定說，因形式上線自由無法消弭上線後所受之實質指揮監督。\n",
+                encoding="utf-8",
+            )
+            c, out, err = run_cli("paper", str(p_r4b), "--json")
+            self.assertEqual(c, 0, msg=f"P0-3b false positive: {out}\n{err}")
+
+            # P0-4: Multiple Taiwanese secondary citations ("轉引自" / "參見…著") of German doctrine must WARN, not BLOCK
+            p_r7 = t / "r7_secondary.md"
+            p_r7.write_text(
+                "# 我國民法第184條保護客體檢討\n\n"
+                "## 壹、民法侵權行為架構\n"
+                "我國現行民法第184條立法時係繼受德國法體系（轉引自王澤鑑，《侵權行為法》，頁55）。"
+                "依國內學說介紹，德國實務就純粹經濟上損失採取嚴格區分立場（參見王澤鑑著，頁60）。本文認為我國應維持權利與利益二分。\n",
+                encoding="utf-8",
+            )
+            c, out, err = run_cli("paper", str(p_r7), "--readable-langs", "zh,en", "--json")
+            self.assertEqual(c, 0, msg=f"P0-4 false positive: {out}\n{err}")
+
+            # P0-5: Compact 4x3 comparison table in .pptx must NOT trigger R5A bullet-count BLOCK
+            ns_p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+            ns_a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+            ns_r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            ns_rel = "http://schemas.openxmlformats.org/package/2006/relationships"
+            rows_data = [
+                ["比較項目", "我國勞基法", "英國 ERA"],
+                ["適用門檻", "二元認定", "三層分級"],
+                ["最低工資", "限勞工", "含 Worker"],
+                ["解僱保護", "限勞工", "限 Employee"],
+            ]
+            tr_xml = "".join(
+                "<a:tr>"
+                + "".join(f"<a:tc><a:txBody><a:p><a:r><a:t>{cell}</a:t></a:r></a:p></a:txBody></a:tc>" for cell in row)
+                + "</a:tr>"
+                for row in rows_data
+            )
+            table_pptx = t / "table_deck.pptx"
+            deck_spec = [
+                ("演算法從屬性之比較分析", ["報告人：王小明"], "開場說明研究問題。"),
+                ("研究架構與問題意識", ["核心爭點", "比較對照", "結論建議"], "說明架構與時間分配。"),
+                ("台英分層保障制度對照表", None, "本表整理台英分層保障差異。"),
+                ("核心爭點評析", ["演算法派單控制", "單方費率調整", "評分停權懲戒"], "說明核心評析。"),
+                ("研究結論與修法建議", ["納入演算法控制指標", "增設專法基礎保障"], "收束結論建議。"),
+            ]
+            with zipfile.ZipFile(table_pptx, "w") as zf:
+                pres_rels, sld_ids = [], []
+                for i, (title, bullets, notes) in enumerate(deck_spec, start=1):
+                    rid = f"rId{i}"
+                    sld_ids.append(f'<p:sldId id="{255 + i}" r:id="{rid}"/>')
+                    pres_rels.append(
+                        f'<Relationship Id="{rid}" '
+                        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" '
+                        f'Target="slides/slide{i}.xml"/>'
+                    )
+                    if bullets is None:
+                        body_xml = f"<p:graphicFrame><a:graphic><a:graphicData><a:tbl>{tr_xml}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+                    else:
+                        bxml = "".join(f"<a:p><a:r><a:t>{b}</a:t></a:r></a:p>" for b in bullets)
+                        body_xml = f"<p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody>{bxml}</p:txBody></p:sp>"
+                    zf.writestr(
+                        f"ppt/slides/slide{i}.xml",
+                        f'<p:sld xmlns:p="{ns_p}" xmlns:a="{ns_a}"><p:cSld><p:spTree>'
+                        f'<p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
+                        f'<p:txBody><a:p><a:r><a:t>{title}</a:t></a:r></a:p></p:txBody></p:sp>'
+                        f"{body_xml}</p:spTree></p:cSld></p:sld>",
+                    )
+                    zf.writestr(
+                        f"ppt/notesSlides/notesSlide{i}.xml",
+                        f'<p:notes xmlns:p="{ns_p}" xmlns:a="{ns_a}"><p:cSld><p:spTree>'
+                        '<p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
+                        f'<p:txBody><a:p><a:r><a:t>{notes}</a:t></a:r></a:p></p:txBody></p:sp>'
+                        "</p:spTree></p:cSld></p:notes>",
+                    )
+                    zf.writestr(
+                        f"ppt/slides/_rels/slide{i}.xml.rels",
+                        f'<Relationships xmlns="{ns_rel}">'
+                        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" '
+                        f'Target="../notesSlides/notesSlide{i}.xml"/></Relationships>',
+                    )
+                zf.writestr(
+                    "ppt/presentation.xml",
+                    f'<p:presentation xmlns:p="{ns_p}" xmlns:r="{ns_r}"><p:sldIdLst>{"".join(sld_ids)}</p:sldIdLst></p:presentation>',
+                )
+                zf.writestr(
+                    "ppt/_rels/presentation.xml.rels",
+                    f'<Relationships xmlns="{ns_rel}">{"".join(pres_rels)}</Relationships>',
+                )
+            c, out, err = run_cli("slides", str(table_pptx), "--minutes", "20", "--json")
+            self.assertEqual(c, 0, msg=f"P0-5 table slide false positive: {out}\n{err}")
+
+            # P0-6: .docx must read word/styles.xml (styleId="1" -> heading 1) and word/footnotes.xml
+            docx_fn = t / "tw_word_styles_footnotes.docx"
+            with zipfile.ZipFile(docx_fn, "w") as zf:
+                zf.writestr(
+                    "word/styles.xml",
+                    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                    '<w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/></w:style>'
+                    "</w:styles>",
+                )
+                zf.writestr(
+                    "word/document.xml",
+                    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+                    '<w:p><w:pPr><w:pStyle w:val="1"/></w:pPr><w:r><w:t>前言與背景</w:t></w:r></w:p>'
+                    '<w:p><w:r><w:t>本文之所以選擇英國法作為比較對象，係因英國法於平台勞動具對照價值，英國普通法之代表判決見腳註一，本文認為英國法值得參酌。</w:t></w:r></w:p>'
+                    '<w:p><w:pPr><w:pStyle w:val="1"/></w:pPr><w:r><w:t>核心分析：冒號違規標題</w:t></w:r></w:p>'
+                    '<w:p><w:r><w:t>本文細繹相關裁判意旨並檢驗引註，詳見腳註二。</w:t></w:r></w:p>'
+                    "</w:body></w:document>",
+                )
+                zf.writestr(
+                    "word/footnotes.xml",
+                    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                    '<w:footnote w:id="1"><w:p><w:r><w:t>Uber BV v. Aslam [2021] UKSC 5; Employment Rights Act 1996.</w:t></w:r></w:p></w:footnote>'
+                    '<w:footnote w:id="2"><w:p><w:r><w:t>王大明，平台勞動研究（西元1001年），月旦法學雜誌第99期。</w:t></w:r></w:p></w:footnote>'
+                    "</w:footnotes>",
+                )
+            c, out, err = run_cli("paper", str(docx_fn), "--json")
+            data = json.loads(out)
+            self.assertEqual(c, 1)
+            self.assertEqual(data["stats"]["total_headings"], 2, msg=data["stats"])
+            block_ids = {f["rule_id"] for f in data["findings"] if f["severity"] == "BLOCK"}
+            all_ids = {f["rule_id"] for f in data["findings"]}
+            self.assertIn("R8D", block_ids, msg=f"Missed zh-TW styleId='1' colon heading: {data['findings']}")
+            self.assertIn("R9A", block_ids, msg=f"Missed hallucinated year in footnotes.xml: {data['findings']}")
+            self.assertNotIn("R7C", all_ids, msg=f"Footnote English anchor should satisfy R7C: {data['findings']}")
+
+            # P1-7: Shorthand TW judgments ("110年台上字第1111號", "109台上4444") must trigger R4A & drill
+            p_short = t / "shorthand_cites.md"
+            p_short.write_text(
+                "## 壹、實務見解\n"
+                "最高法院110年台上字第1111號判決、最高法院111年台上字第2222號判決、"
+                "臺灣高等法院112年勞上字第33號判決與最高法院109台上4444皆有討論。\n",
+                encoding="utf-8",
+            )
+            c, out, _ = run_cli("paper", str(p_short), "--json")
+            self.assertEqual(c, 1, msg=out)
+            self.assertIn("R4A", {f["rule_id"] for f in json.loads(out)["findings"] if f["severity"] == "BLOCK"})
+            c_d, out_d, _ = run_cli("drill", str(p_short), "--json")
+            self.assertEqual(c_d, 0)
+            self.assertGreaterEqual(len(json.loads(out_d)["cited_authorities"]), 3)
+
+            # P1-8: Constructive future-work sentence in Conclusion must NOT trigger R6A BLOCK
+            p_fut = t / "future_work.md"
+            p_fut.write_text(
+                "## 壹、緒論\n本文探討外送員勞動身分。\n\n"
+                "## 貳、分析\n本文認為演算法停權具人格從屬性。\n\n"
+                "## 參、結論\n本文主張增訂演算法透明義務；此外，後續研究可進一步深入探討跨國遠距工作者之準據法適用問題。\n",
+                encoding="utf-8",
+            )
+            c, out, _ = run_cli("paper", str(p_fut), "--json")
+            self.assertEqual(c, 0, msg=f"P1-8 future-work false positive: {out}")
+
+            # P1-9: CLI boundaries (empty paper BLOCK, --minutes <= 0 exit 2, drill on .md slides, Big5 .txt)
+            p_empty = t / "empty.md"
+            p_empty.write_text("", encoding="utf-8")
+            c_e, out_e, _ = run_cli("paper", str(p_empty), "--json")
+            self.assertEqual(c_e, 1, msg=f"Empty paper must FAIL, got: {out_e}")
+
+            c_m, _, err_m = run_cli("slides", str(table_pptx), "--minutes", "-5")
+            self.assertEqual(c_m, 2, msg=f"Negative minutes must exit 2, got {c_m}: {err_m}")
+
+            p_md_slides = t / "slides_only.md"
+            p_md_slides.write_text(
+                "# 封面\n\n---\n\n## 研究架構\n- 爭點\n- 結論\n\n---\n\n## 核心分析\n- 最高法院110年台上字第999號判決\n\n---\n\n## 結論\n- 修法建議\n",
+                encoding="utf-8",
+            )
+            c_ds, out_ds, _ = run_cli("drill", str(p_md_slides), "--json")
+            self.assertEqual(c_ds, 0)
+            self.assertTrue(bool(json.loads(out_ds)["slide_hotspots"]), msg=out_ds)
+
+            p_big5 = t / "big5.txt"
+            p_big5.write_bytes("壹、緒論\n本文探討台灣勞動法。\n".encode("cp950"))
+            c_b5, out_b5, err_b5 = run_cli("paper", str(p_big5), "--json")
+            self.assertEqual(c_b5, 0, msg=f"CP950/Big5 text must load cleanly: {out_b5}\n{err_b5}")
+
+            # P1-10: lint_docs.py must catch D1/D3/D4 defects inside ```text prompt blocks in README.md
+            lint_script = SCRIPT_PATH.parent / "lint_docs.py"
+            fake_repo = t / "fake_repo"
+            fake_repo.mkdir()
+            (fake_repo / "SKILL.md").write_text("---\nname: demo\ndescription: demo\n---\n# Demo\n", encoding="utf-8")
+            (fake_repo / "README.md").write_text(
+                "# Demo\n\n```text\n請先解壓，我會的外語只有：中文、英文。請經你確認後幫我洗稿。\n```\n",
+                encoding="utf-8",
+            )
+            proc_l = subprocess.run(
+                [sys.executable, "-B", str(lint_script), "--root", str(fake_repo)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_l.returncode, 1, msg=f"lint_docs missed defects inside ```text prompt: {proc_l.stdout}")
+            for tag in ("[D1]", "[D3]", "[D4]"):
+                self.assertIn(tag, proc_l.stdout, msg=proc_l.stdout)
 
 
 if __name__ == "__main__":
