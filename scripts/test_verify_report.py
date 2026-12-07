@@ -494,12 +494,14 @@ class VerifyReportTests(unittest.TestCase):
         )
         self.assertEqual(proc_ok.returncode, 0, msg=proc_ok.stdout + proc_ok.stderr)
 
-        # 2. Synthetic bad README must fail D1, D2, D3
+            # 2. Synthetic bad README + bad reference heading must fail D1-D5
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "SKILL.md").write_text("---\nname: demo\ndescription: demo\n---\n# Demo\n", encoding="utf-8")
+            (root / "references").mkdir()
+            (root / "references" / "sample.md").write_text("## 一、禁止冒號：卻自用冒號\n採用按需製作協議。\n", encoding="utf-8")
             (root / "README.md").write_text(
-                "# Demo\n\n給台灣法律報告用的工具。經你確認後才動手。完全不需要懂程式，避免擅自洗稿。\n",
+                "# Demo\n\n給台灣法律報告用的工具。經你確認後解壓使用，外語只有中文。完全不需要懂程式，避免擅自洗稿。\n",
                 encoding="utf-8",
             )
             proc_bad = subprocess.run(
@@ -509,9 +511,47 @@ class VerifyReportTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc_bad.returncode, 1)
-            self.assertIn("經你確認", proc_bad.stdout)
-            for code_tag in ("[D1]", "[D2]", "[D3]"):
-                self.assertIn(code_tag, proc_bad.stdout)
+            for code_tag in ("[D1]", "[D2]", "[D3]", "[D4]", "[D5]"):
+                self.assertIn(code_tag, proc_bad.stdout, msg=proc_bad.stdout)
+
+    def test_r9_citation_hygiene_r8e_title_and_short_talk_minutes(self) -> None:
+        md = """# 外送員勞雇關係之研究
+
+## 壹、緒論
+本文探討外送員勞動身分認定。
+
+## 第二章 實務分析
+在這個議題上，首先討論演算法控制，首先檢視評分機制，首先比較停權處罰，首先檢討報酬計算。在這個議題上，從某種程度上而言，政策落地與可持續機制至關重要，不可或缺的框架在框架內顯得至關重要。本文認為應建立明確審查標準。
+
+## 參考文獻
+王小明（1001）。論數位平台勞動權益。法學期刊，第12期。
+李大華（2025）。演算法治理研究。月旦法學期刊，第300期。
+勞動部新聞稿：https://www.mol.gov.tw/example
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "r9.md"
+            p.write_text(md, encoding="utf-8")
+            code, out, err = run_cli("paper", str(p), "--json")
+            self.assertEqual(code, 1, msg=err)
+            data = json.loads(out)
+            block_ids = {f["rule_id"] for f in data["findings"] if f["severity"] == "BLOCK"}
+            all_ids = {f["rule_id"] for f in data["findings"]}
+            # R9A must BLOCK hallucinated year 1001
+            self.assertIn("R9A", block_ids)
+            # R8A (可持續/政策落地), R8B (首先/方向填充/偏好詞), R8E (之研究), R9B (瀏覽日/頁碼), R9C (壹 vs 第二章) must WARN
+            for expected in ("R8A", "R8B", "R8E", "R9B", "R9C"):
+                self.assertIn(expected, all_ids, msg=f"Missing {expected}; got {all_ids}")
+
+            # Regression test for H7: --minutes 5 must NOT output inverted slide range like "8–5 頁"
+            slides_md = "\n---\n".join(
+                [f"## 第 {i} 頁核心分析\n- 重點 {i}" for i in range(1, 10)]
+            )
+            sp = Path(tmp) / "short_talk.md"
+            sp.write_text(slides_md, encoding="utf-8")
+            code_s, out_s, _ = run_cli("slides", str(sp), "--minutes", "5")
+            self.assertEqual(code_s, 1)
+            self.assertNotIn("8–5 頁", out_s)
+            self.assertIn("3–5 頁", out_s)
 
 
 if __name__ == "__main__":

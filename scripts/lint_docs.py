@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Deterministic lint gate for user-facing docs (README.md) and skill metadata (SKILL.md).
+"""Deterministic lint gate for user-facing docs (README.md, SKILL.md, references/*.md).
 
 Encodes observed copy/structure failures into a rerunnable zero-dependency check
 so future AI or human edits cannot reintroduce them silently.
 
 Rules:
-  D1  English "for <thing>" translationese ("給<非人物件>用的", "專為…打造")
+  D1  Translationese / stiff bureaucratic phrasing ("給<非人>用的", "經你確認", "非談判底線", "按需", "編碼為", "協議")
   D2  Filler onboarding fluff ("完全不需要懂程式", "跟著下面N步就好", "輕鬆上手")
   D3  Unfriendly insider/dev jargon in user-facing README body (outside <details>)
-  D4  AI cliché phrases or Mainland slips in docs
-  D5  SKILL.md open-standard frontmatter & referenced file integrity
+  D4  AI cliché phrases, Mainland slips, or semantic traps ("外語…中文", "解壓" without "縮")
+  D5  SKILL.md open-standard frontmatter, referenced file integrity, and R8D heading-colon self-compliance
 """
 
 from __future__ import annotations
@@ -30,20 +30,37 @@ class DocFinding:
     excerpt: str
 
 
-D1_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+D1_README_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
             r"給[^，。！？\n]{1,28}(?:報告|簡報|文章|論文|系統|專案|檔案|工具|程式碼|流程)用(?:的|之)"
         ),
-        "英文 'for <thing>' 直譯贅詞（「給……用的」且受詞為物件而非人），請刪去「給／用的」改為直接修飾（例：「台灣法律報告的 AI Skill」）。",
+        "英文 'for <thing>' 直譯贅詞（「給……用的」且受詞為物件而非人），請改為直接修飾（例：「台灣法律報告的 AI 工具」）。",
     ),
     (
         re.compile(r"(?:專為|為)[^，。！？\n]{1,20}(?:量身)?(?:打造|而生)"),
         "宣傳腔翻譯句型（「專為…打造」），請直接陳述用途。",
     ),
     (
-        re.compile(r"(?:經你(?:確認|同意|核准)|予以(?:修改|改寫|處理)|進行(?:檢查|審查|改寫))"),
-        "公文腔或翻譯腔動詞（「經你確認／予以／進行檢查」），在白話說明文中讀起來生硬，請改為直接口語動詞（如「你同意才改」「檢查」）。",
+        re.compile(
+            r"(?:經你(?:確認|同意|核准)|予以(?:修改|改寫|處理)|進行(?:檢查|審查|改寫|教授口試|口試))"
+        ),
+        "公文腔或翻譯腔動詞，在白話說明文中讀起來生硬，請改為直接動詞（如「使用者同意才會修改」「檢查」）。",
+    ),
+    (
+        re.compile(r"(?:非談判底線|編碼為|按需|有機整合|他項時長|直倒|生\s*PPT)"),
+        "翻譯腔或黑話用詞，請改為自然台灣繁體說法。",
+    ),
+]
+
+D1_SHARED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(r"(?:非談判底線|按需|有機整合|他項時長|直倒|生\s*PPT)"),
+        "翻譯腔或黑話用詞，請改為自然台灣繁體說法。",
+    ),
+    (
+        re.compile(r"(?:製作|演練)協議"),
+        "「協議」為 protocol 誤譯，操作規範請改稱「指南」或「規範」。",
     ),
 ]
 
@@ -66,10 +83,20 @@ D3_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 D4_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
-        re.compile(r"(?:司法實踐|裁判文書|域外法|頂層設計|抓手|賦能|倒逼|底層邏輯|高質量|至關重要|彰顯)"),
+        re.compile(r"(?:司法實踐|裁判文書|域外法|頂層設計|抓手|賦能|倒逼|底層邏輯|高質量|至關重要|彰顯|可持續|政策落地|資源對接)"),
         "出現大陸用語或 AI 誇飾套語，請改為台灣自然用語。",
     ),
+    (
+        re.compile(r"外語[^。\n]{0,8}中文"),
+        "語意錯誤：不可將「中文」歸類為「外語」，請改稱「語言」。",
+    ),
+    (
+        re.compile(r"解壓(?!縮)"),
+        "「解壓」偏簡稱，台灣慣用說法為「解壓縮」。",
+    ),
 ]
+
+HEADING_COLON_RE = re.compile(r"^#{1,6}\s+.*(?:：|(?<!\d)(?<!https)(?<!http):(?!\d)(?!//))")
 
 
 def strip_details_preserving_lines(text: str) -> list[tuple[int, str]]:
@@ -101,7 +128,7 @@ def lint_readme(readme_path: Path) -> list[DocFinding]:
 
     for line_no, line in visible_lines:
         for rule_id, patterns in [
-            ("D1", D1_PATTERNS),
+            ("D1", D1_README_PATTERNS),
             ("D2", D2_PATTERNS),
             ("D3", D3_PATTERNS),
             ("D4", D4_PATTERNS),
@@ -118,6 +145,42 @@ def lint_readme(readme_path: Path) -> list[DocFinding]:
                             excerpt=m.group(0),
                         )
                     )
+    return findings
+
+
+def lint_markdown_self_compliance(md_path: Path, rel_name: str) -> list[DocFinding]:
+    """Ensure SKILL.md and references/*.md obey our own R8D heading-colon ban and phrasing rules."""
+    findings: list[DocFinding] = []
+    in_code = False
+    for line_no, line in enumerate(md_path.read_text(encoding="utf-8").splitlines(), start=1):
+        s = line.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if HEADING_COLON_RE.match(s):
+            findings.append(
+                DocFinding(
+                    rule_id="D5",
+                    file=rel_name,
+                    line=line_no,
+                    message="專案自家文件標題出現冒號，違反本 Skill 主張的 R8D 規範，請改為完整名詞短語或破折號「──」／「｜」。",
+                    excerpt=s,
+                )
+            )
+        for rx, msg in D1_SHARED_PATTERNS:
+            m = rx.search(line)
+            if m:
+                findings.append(
+                    DocFinding(
+                        rule_id="D1",
+                        file=rel_name,
+                        line=line_no,
+                        message=msg,
+                        excerpt=m.group(0),
+                    )
+                )
     return findings
 
 
@@ -153,6 +216,14 @@ def lint_skill_integrity(repo_root: Path) -> list[DocFinding]:
                     DocFinding("D5", "SKILL.md", line_no, f"引用的檔案不存在：{ref}", ref)
                 )
 
+    findings.extend(lint_markdown_self_compliance(skill_path, "SKILL.md"))
+    refs_dir = repo_root / "references"
+    if refs_dir.is_dir():
+        for ref_md in sorted(refs_dir.glob("*.md")):
+            findings.extend(
+                lint_markdown_self_compliance(ref_md, f"references/{ref_md.name}")
+            )
+
     return findings
 
 
@@ -178,13 +249,13 @@ def main(argv: list[str] | None = None) -> int:
     status = "FAIL" if findings else "PASS"
     print(f"=== Doc & Skill Lint ({status}) ===")
     if not findings:
-        print("All doc copy & SKILL.md integrity checks passed.")
+        print("文件文案與 SKILL.md 完整性檢查已全部通過。")
         return 0
 
     for i, f in enumerate(findings, start=1):
         print(f"{i}. [{f.rule_id}] {f.file}:{f.line}")
-        print(f"   命中：{f.excerpt}")
-        print(f"   原因：{f.message}")
+        print(f"   摘錄：{f.excerpt}")
+        print(f"   問題：{f.message}")
     return 1
 
 

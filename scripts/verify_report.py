@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Deterministic verification gate for Taiwan legal & social-science term papers and oral slides.
+"""Deterministic verification gate and oral-defense drill extractor for Taiwan legal & social-science reports and slides.
 
 Zero external dependencies (Python 3.9+ stdlib only). Works across Antigravity,
-Claude Code / Claude.ai Code Execution, ChatGPT / Codex, and local machines.
+Claude Code / Claude.ai Code Execution, ChatGPT / Codex, Gemini, and local machines.
 
 Subcommands:
-  paper   Audit a term paper (.md, .txt, .docx) against rules R1-R4, R6-R8.
+  paper   Audit a report (.md, .txt, .docx) against rules R1-R4, R6-R9.
   slides  Audit an oral presentation deck (.pptx, .md, .txt) against rule R5.
+  drill   Extract real exam targets from a report and/or slides for Q&A rehearsal.
   doctor  Verify runtime environment and built-in XML/ZIP parsers.
 
 Exit codes:
@@ -18,6 +19,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import os
 import re
@@ -56,6 +58,7 @@ class Heading:
 class PaperDoc:
     paragraphs: list[Paragraph]
     headings: list[Heading]
+    doc_title: str = ""
 
 
 @dataclass
@@ -199,6 +202,7 @@ def load_paper_markdown(path: Path) -> PaperDoc:
     paragraphs: list[Paragraph] = []
     headings: list[Heading] = []
     heading_stack: list[tuple[int, str, str]] = []
+    doc_title = ""
     current_title = "（未分節）"
     current_role = "body"
     buf: list[str] = []
@@ -273,6 +277,7 @@ def load_paper_markdown(path: Path) -> PaperDoc:
                 or ROLE_CONCLUSION_RE.search(title)
                 or TW_SECTION_HEADING_RE.match(title)
             ):
+                doc_title = title
                 current_title = title
                 continue
             push_heading(level, title)
@@ -306,7 +311,7 @@ def load_paper_markdown(path: Path) -> PaperDoc:
         buf.append(stripped)
 
     flush_buf()
-    return PaperDoc(paragraphs=paragraphs, headings=headings)
+    return PaperDoc(paragraphs=paragraphs, headings=headings, doc_title=doc_title)
 
 
 def load_paper_docx(path: Path) -> PaperDoc:
@@ -316,7 +321,7 @@ def load_paper_docx(path: Path) -> PaperDoc:
     root = ET.fromstring(xml_bytes)
     body = root.find("w:body", ns)
     if body is None:
-        return PaperDoc(paragraphs=[], headings=[])
+        return PaperDoc(paragraphs=[], headings=[], doc_title="")
 
     def iter_body_paragraphs(elem: ET.Element) -> Iterable[ET.Element]:
         for child in elem:
@@ -332,6 +337,7 @@ def load_paper_docx(path: Path) -> PaperDoc:
     paragraphs: list[Paragraph] = []
     headings: list[Heading] = []
     heading_stack: list[tuple[int, str, str]] = []
+    doc_title = ""
     current_title = "（未分節）"
     current_role = "body"
     para_idx = 0
@@ -371,6 +377,7 @@ def load_paper_docx(path: Path) -> PaperDoc:
 
         if heading_level is not None and len(text) <= 50:
             if style_val.lower() == "title" and para_idx == 0 and not heading_stack:
+                doc_title = text
                 current_title = text
                 continue
             push_heading(heading_level, text)
@@ -389,7 +396,7 @@ def load_paper_docx(path: Path) -> PaperDoc:
             )
         )
 
-    return PaperDoc(paragraphs=paragraphs, headings=headings)
+    return PaperDoc(paragraphs=paragraphs, headings=headings, doc_title=doc_title)
 
 
 def load_paper(path: Path) -> PaperDoc:
@@ -839,7 +846,7 @@ R7_EXCLUSION_CLAUSE_RE = re.compile(
     r"[^。！？；]{0,28}(?:非屬本文|不在本文|暫不討論|從略|不予討論)"
 )
 
-# R8: Taiwan academic AI slop, Mainland slips, legal precision traps & bullet-essay format
+# R8: Taiwan academic AI slop, Mainland slips, legal precision traps & format checks
 R8_MAINLAND_TERMS: dict[str, str] = {
     "司法實踐": "司法實務",
     "裁判文書": "裁判書",
@@ -851,13 +858,31 @@ R8_MAINLAND_TERMS: dict[str, str] = {
     "底層邏輯": "核心法理／基本原則",
     "高質量": "高品質",
     "系統性重構": "全面檢討修正",
+    "可持續": "永續",
+    "政策落地": "政策落實",
+    "資源對接": "資源銜接／整合",
     "民事起訴書": "民事起訴狀（台灣民事當事人遞交法院應稱起訴狀；檢察官刑事方稱起訴書）",
-    "罰款": "依法律性質精確區分：刑事「罰金」、行政「罰鍰」或契約「違約金」",
+    "罰款": "刑事「罰金」、行政「罰鍰」或契約「違約金」（依法律性質區分）",
 }
 R8_CLICHE_PAIR_RE = re.compile(r"(不僅.{1,30}(?:更|也|還)是|不是.{1,25}而是)")
 R8_CLICHE_FILLER_RE = re.compile(r"(值得注意的是|不可否認的是|顯而易見的是|綜上所述|總而言之)")
 R8_CLICHE_OPENER_RE = re.compile(r"^(在.{1,18}的背景下|從.{1,18}的角度來看|隨著.{1,18}的發展)")
+R8_DIRECTION_FILLER_RE = re.compile(r"(在這個議題上|從某種程度上|在台灣脈絡下|就某種意義而言)")
+R8_BUZZWORD_RE = re.compile(r"(框架|至關重要|不可或缺)")
+R8_FIRSTLY_RE = re.compile(r"首先")
 R8_HEADING_COLON_RE = re.compile(r"(：|(?<!\d)(?<!https)(?<!http):(?!\d)(?!//))")
+R8_TITLE_CLICHE_RE = re.compile(r"(?:之研究|以.{2,18}為中心之探討)\s*$")
+
+# R9: Citation hygiene & heading hierarchy consistency
+R9_YEAR_CONTEXT_RE = re.compile(
+    r"(?:西元\s*|\(|（|，\s*)(\d{4})(?:\s*年|\)|）|，)"
+)
+R9_ACADEMIC_CITE_CUE_RE = re.compile(
+    r"(碩士論文|博士論文|學位論文|期刊|學報|月旦|法學評論|大學|出版社|出版|頁|第\d+期|Vol\.|No\.)"
+)
+R9_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+R9_ACCESS_DATE_RE = re.compile(r"(瀏覽|檢索|最後瀏覽|查詢日期|accessed|visited)", re.IGNORECASE)
+R9_PAGE_RE = re.compile(r"(頁|p\.\s*\d|pp\.\s*\d|\d+\s*[-–—]\s*\d+)")
 
 
 def audit_paper(
@@ -885,6 +910,9 @@ def audit_paper(
     cliche_pair_hits = 0
     cliche_filler_hits = 0
     cliche_opener_hits = 0
+    direction_filler_hits = 0
+    buzzword_hits = 0
+    firstly_hits = 0
     bold_lead_hits = 0
     body_bullet_count = 0
 
@@ -908,7 +936,7 @@ def audit_paper(
                         rule_id="R1A",
                         severity="BLOCK",
                         location=loc,
-                        message=f"句首直接下結論（英文開門見山 AI 語法）{extra}",
+                        message=f"段首直接下結論（英文開門見山 AI 語法）{extra}",
                         excerpt=trim_excerpt(first_sent),
                         fix="改為中文層遞／歸納論述：先交代爭點、條文或實務脈絡，展開推論理由後再於段中或段末歸結判斷。",
                     )
@@ -925,7 +953,7 @@ def audit_paper(
                         rule_id="R1B",
                         severity="WARN",
                         location=loc,
-                        message="段首為極短斷言句（疑似英文 Topic Sentence 直譯）",
+                        message="段首為極短斷言句（疑似英文主題句／結論先行直譯）",
                         excerpt=trim_excerpt(first_sent),
                         fix="確認是否過於突兀；如屬論點宣示，建議補上脈絡承接或移至理由推論之後。",
                     )
@@ -955,7 +983,7 @@ def audit_paper(
                             location=loc,
                             message="段末出現轉折保留語句，請確認非機械式免責聲明",
                             excerpt=trim_excerpt(last_sent),
-                            fix="檢視此保留是否與前文論證有機整合，而非在正面論述後硬加的防禦句。",
+                            fix="檢視此保留是否與前文論證緊密扣合，而非在正面論述後硬加的防禦句。",
                         )
                     )
 
@@ -1005,7 +1033,7 @@ def audit_paper(
                         location=loc,
                         message=f"單段並列 {len(authorities)} 項判決／座談會／函釋，屬蜻蜓點水式彙整且缺乏深入評析",
                         excerpt=trim_excerpt(p.text),
-                        fix="改為精選 1–2 件關鍵代表判決，先說明案情爭點與法院推論理由，再提出本文自己的法律評析與立場。",
+                        fix="改為精選 1–2 件關鍵代表判決，先說明案情爭點與法院推論理由，再提出本文的法律評析與立場。",
                     )
                 )
 
@@ -1039,6 +1067,9 @@ def audit_paper(
                 bold_lead_hits += 1
             cliche_pair_hits += len(R8_CLICHE_PAIR_RE.findall(p.text))
             cliche_filler_hits += len(R8_CLICHE_FILLER_RE.findall(p.text))
+            direction_filler_hits += len(R8_DIRECTION_FILLER_RE.findall(p.text))
+            buzzword_hits += len(R8_BUZZWORD_RE.findall(p.text))
+            firstly_hits += len(R8_FIRSTLY_RE.findall(p.text))
             if R8_CLICHE_OPENER_RE.match(p.text):
                 cliche_opener_hits += 1
 
@@ -1053,7 +1084,7 @@ def audit_paper(
                         location=loc,
                         message=f"結論出現研究限制語句（「{m_lim.group(0)}」），典型 AI 結尾誤區",
                         excerpt=trim_excerpt(p.text),
-                        fix="將研究範圍與限制移至「緒論／研究方法與範圍」交代；結論應聚焦回應問題意識、收束核心論證與具體建議。",
+                        fix="將研究範圍與限制移至「緒論／研究範圍與限制」交代；結論應聚焦回應問題意識、收束核心論證與具體建議。",
                     )
                 )
 
@@ -1065,7 +1096,7 @@ def audit_paper(
                         rule_id="R8A",
                         severity="WARN",
                         location=loc,
-                        message=f"用語須校準：「{bad_term}」（陸詞或未區分台灣法律精確術語）",
+                        message=f"用語須校準：「{bad_term}」（大陸用語或未區分台灣法律精確術語）",
                         excerpt=trim_excerpt(p.text),
                         fix=f"建議調整為：{tw_term}。",
                     )
@@ -1148,7 +1179,7 @@ def audit_paper(
                         rule_id="R7A",
                         severity="WARN",
                         location=f"比較法（{label}）",
-                        message=f"提及 {label}（需求語言：{'/'.join(sorted(req_langs))}），目前設定可閱讀語言為 {','.join(sorted(readable_langs))}",
+                        message=f"提及 {label}（需能閱讀 {'/'.join(sorted(req_langs))} 原文），目前可核對語言為 {','.join(sorted(readable_langs))}",
                         excerpt=trim_excerpt(matches[0].group(0)),
                         fix="請確認係明確轉引自經查核之中文／英文二手文獻，勿以 AI 直接翻譯無法核對之原文文獻。",
                     )
@@ -1161,7 +1192,7 @@ def audit_paper(
                         location=f"比較法（{label}）",
                         message=f"分析 {label}（出現 {mention_count} 次，需能閱讀 {'/'.join(sorted(req_langs))} 原文），但未列於可核對語言（{','.join(sorted(readable_langs))}）",
                         excerpt=trim_excerpt(matches[0].group(0)),
-                        fix=f"AI 翻譯僅限於你能讀懂原文並回頭核對之語言。若具 {'/'.join(sorted(req_langs))} 閱讀能力並已核對原文，請以 --readable-langs 加入該語言；否則請刪去直接外法翻譯，或改為明確標註轉引之可信中文／英文文獻。",
+                        fix=f"若能直讀 {'/'.join(sorted(req_langs))} 原文並已核對，請以 --readable-langs 補上；否則請刪去直接外法翻譯，或改為明確標註轉引之可信中／英文二手文獻。",
                     )
                 )
 
@@ -1216,7 +1247,7 @@ def audit_paper(
                 )
             )
 
-    # R8B: Rhetorical AI cliché frequency
+    # R8B: Rhetorical AI cliché & directional filler frequency
     if cliche_pair_hits >= 3:
         add(
             Finding(
@@ -1250,6 +1281,39 @@ def audit_paper(
                 fix="改由具體條文、實務爭議或前段推論自然銜接。",
             )
         )
+    if direction_filler_hits >= 3:
+        add(
+            Finding(
+                rule_id="R8B",
+                severity="WARN",
+                location="全文本文",
+                message=f"無實質意義的方向性填充語（「在這個議題上／從某種程度上／在台灣脈絡下」）過密（共 {direction_filler_hits} 次）",
+                excerpt=f"累計 {direction_filler_hits} 次",
+                fix="刪去空洞方向墊片詞，直接指出具體規範、場域或爭點。",
+            )
+        )
+    if buzzword_hits >= 4:
+        add(
+            Finding(
+                rule_id="R8B",
+                severity="WARN",
+                location="全文本文",
+                message=f"高頻 AI 偏好詞（「框架／至關重要／不可或缺」）重複過密（共 {buzzword_hits} 次）",
+                excerpt=f"累計 {buzzword_hits} 次",
+                fix="換為精準的法學或社科名詞，避免通篇套用同組抽象評價詞。",
+            )
+        )
+    if firstly_hits >= 4:
+        add(
+            Finding(
+                rule_id="R8B",
+                severity="WARN",
+                location="全文本文",
+                message=f"本文反覆使用「首先」（共 {firstly_hits} 次），易顯段落機械重複",
+                excerpt=f"累計 {firstly_hits} 次",
+                fix="改以明確層次序號或因果轉折承接，避免每段都從「首先」起手。",
+            )
+        )
 
     # R8C: Bullet-list essay syndrome
     if body_paras:
@@ -1262,7 +1326,7 @@ def audit_paper(
                     location="全文本文",
                     message=f"本文高度條列化／簡報化（條列段 {body_bullet_count}/{len(body_paras)}，粗體標籤起句 {bold_lead_hits} 處）",
                     excerpt="（疑似直接輸出 AI 條列大綱而非連貫論述文）",
-                    fix="將條列與「**標籤：**」改寫為連貫完整的學術論述段落，僅於法定要件列舉處保留精簡標號。",
+                    fix="將條列與粗體小標（如「一、……：」）改寫為連貫完整的學術論述段落，僅於法定要件列舉處保留精簡標號。",
                 )
             )
         elif bold_lead_hits >= 2 or (body_bullet_count >= 4 and bullet_ratio > 0.25):
@@ -1292,6 +1356,86 @@ def audit_paper(
                     fix="台灣法律／社科學術章節標題不使用冒號；請改寫為完整名詞短語，或於必要副標處改用破折號「──」。",
                 )
             )
+
+    # R8E: Formulaic main document title suffix ("……之研究" / "以……為中心之探討")
+    if doc.doc_title and R8_TITLE_CLICHE_RE.search(doc.doc_title):
+        add(
+            Finding(
+                rule_id="R8E",
+                severity="WARN",
+                location="報告主標題",
+                message="主標題使用常見冗餘套板尾綴（「……之研究」或「以……為中心之探討」）",
+                excerpt=doc.doc_title,
+                fix="除非系所格式另有要求，建議刪去「之研究」或改寫套板結構，直接點出核心爭點與主張（若本課格式要求可略過）。",
+            )
+        )
+
+    # R9A: Implausible or hallucinated publication year in citations / references
+    max_valid_year = datetime.now().year + 1
+    for p in paragraphs:
+        is_ref_or_cite = p.section_role == "references" or bool(R9_ACADEMIC_CITE_CUE_RE.search(p.text))
+        if not is_ref_or_cite:
+            continue
+        for m_yr in R9_YEAR_CONTEXT_RE.finditer(p.text):
+            yr = int(m_yr.group(1))
+            if (yr < 1800 and yr >= 1000) or yr > max_valid_year:
+                add(
+                    Finding(
+                        rule_id="R9A",
+                        severity="BLOCK",
+                        location=f"{p.section_title} > 第{p.index}段",
+                        message=f"引註或參考文獻出現異常出版年份（{yr} 年），高度疑似 AI 虛構書目或年代錯置",
+                        excerpt=trim_excerpt(p.text),
+                        fix="立即回到原始資料庫（華藝／月旦／法源／Google Scholar）逐筆核查該文獻是否存在及正確出版年份。",
+                    )
+                )
+                break
+
+    # R9B: Reference section verifiability anchors (access dates on URLs & page numbers)
+    ref_paras = [p for p in paragraphs if p.section_role == "references"]
+    if ref_paras:
+        ref_full = "\n".join(p.text for p in ref_paras)
+        url_paras = [p for p in ref_paras if R9_URL_RE.search(p.text)]
+        missing_access = [p for p in url_paras if not R9_ACCESS_DATE_RE.search(p.text)]
+        if missing_access:
+            add(
+                Finding(
+                    rule_id="R9B",
+                    severity="WARN",
+                    location="參考文獻（網路來源）",
+                    message=f"有 {len(missing_access)}/{len(url_paras)} 筆網路文獻未標註瀏覽／檢索日期，不利反查驗證",
+                    excerpt=trim_excerpt(missing_access[0].text),
+                    fix="為每筆網路文獻補上最後瀏覽日期（例：最後瀏覽日：2026年12月6日）。",
+                )
+            )
+        journal_refs = [p for p in ref_paras if re.search(r"(期刊|學報|月旦|法學評論|第\d+期)", p.text)]
+        if len(journal_refs) >= 2 and not R9_PAGE_RE.search(ref_full):
+            add(
+                Finding(
+                    rule_id="R9B",
+                    severity="WARN",
+                    location="參考文獻（期刊頁碼）",
+                    message="參考文獻含期刊論文卻未見任何起迄頁碼，不利查核是否真實存在",
+                    excerpt=trim_excerpt(journal_refs[0].text),
+                    fix="補上每篇期刊論文的卷期與起迄頁碼（例：頁 45-78），並確認皆已親自核對原文。",
+                )
+            )
+
+    # R9C: Mixed top-level Taiwanese heading numbering styles (壹、 vs 第一章)
+    non_ref_headings = [h.title for h in headings if h.role != "references"]
+    has_formal_cn = any(re.match(r"^[壹貳參肆伍陸柒捌玖拾][、．.\s]", t) for t in non_ref_headings)
+    has_chapter_cn = any(re.match(r"^第[一二三四五六七八九十百]+章", t) for t in non_ref_headings)
+    if has_formal_cn and has_chapter_cn:
+        add(
+            Finding(
+                rule_id="R9C",
+                severity="WARN",
+                location="章節標題序號",
+                message="同份報告混用「壹、貳、參」與「第一章、第二章」兩種一級標題體系",
+                excerpt="／".join(non_ref_headings[:4]),
+                fix="全篇統一採用一套台灣學術標題層級（如：壹、一、（一）、1、（1）或 第一章、第一節）。",
+            )
+        )
 
     stats = {
         "total_paragraphs": len(paragraphs),
@@ -1350,7 +1494,7 @@ def audit_slides(
                 severity="BLOCK",
                 location="簡報全檔",
                 message="未解析到任何投影片頁面",
-                excerpt="0 slides",
+                excerpt="（未解析到投影片）",
                 fix="確認檔案格式為有效的 .pptx 或以 --- / ## 分頁之 Markdown 簡報。",
             )
         )
@@ -1421,7 +1565,7 @@ def audit_slides(
                         location=loc,
                         message=f"偵測到直接複製報告原文長句（命中 {matched_chunks} 處 ≥22 字連續片段）",
                         excerpt=trim_excerpt(s.body_text),
-                        fix="禁止將整份報告丟給 AI 直接轉成簡報！請先由作者人工節錄重點，再改寫為口語結構化要點。",
+                        fix="請先由作者人工節錄重點，再改寫為簡短口語要點，勿將整份報告直接丟給 AI 做簡報。",
                     )
                 )
 
@@ -1453,6 +1597,7 @@ def audit_slides(
                 )
             )
         max_spoken = minutes * 240
+        rec_spoken = minutes * 210
         if total_notes_units > max_spoken:
             est_min = total_notes_units / 210.0
             add(
@@ -1460,15 +1605,16 @@ def audit_slides(
                     rule_id="R5D",
                     severity="BLOCK",
                     location="簡報備忘稿時間預算",
-                    message=f"講稿總字量約 {total_notes_units} 音節單位（預估 {est_min:.1f} 分鐘），超過 {minutes} 分鐘報告上限（建議 ≤ {max_spoken} 字）",
+                    message=f"講稿估算字數約 {total_notes_units} 字（預估 {est_min:.1f} 分鐘），超過 {minutes} 分鐘硬上限 {max_spoken} 字（建議控制在 {rec_spoken} 字以內）",
                     excerpt=f"預估 {est_min:.1f} 分鐘 > 上限 {minutes} 分鐘",
-                    fix="大刀刪減背景與細節，以每分鐘 180–210 字重算並在家開計時器演練至少一次。",
+                    fix="刪減背景與細節，以每分鐘 180–210 字重算並開計時器完整演練至少一次。",
                 )
             )
 
     # R5D: Slide count vs time budget
     max_content_block = max(6, int(minutes * 1.2))
     max_content_warn = max(5, int(minutes * 0.95))
+    min_rec_slides = max(3, min(max_content_warn - 1, int(minutes * 0.6)))
     if len(content_slides) > max_content_block:
         sec_per_slide = (minutes * 60) / len(content_slides)
         add(
@@ -1478,7 +1624,7 @@ def audit_slides(
                 location="簡報總頁數",
                 message=f"實質內容頁達 {len(content_slides)} 頁（{minutes} 分鐘內平均每頁僅 {sec_per_slide:.0f} 秒），極高機率超時講不完",
                 excerpt=f"{len(content_slides)} 頁內容 / {minutes} 分鐘",
-                fix=f"將 {minutes} 分鐘報告之實質內容頁精簡至 {max(8, int(minutes * 0.6))}–{max_content_warn} 頁，聚焦架構、核心論證與結論。",
+                fix=f"將 {minutes} 分鐘報告之實質內容頁精簡至 {min_rec_slides}–{max_content_warn} 頁，聚焦架構、核心論證與結論。",
             )
         )
     elif len(content_slides) > max_content_warn:
@@ -1505,7 +1651,7 @@ def audit_slides(
                     location="時間與篇幅配比（背景／法制史）",
                     message=f"背景／法制史／立法沿革佔 {len(bg_slides)}/{len(content_slides)} 頁（{bg_ratio:.0%}，約耗 {est_bg_min:.1f} 分鐘），嚴重擠壓核心分析與結論時間",
                     excerpt="背景頁：" + "、".join(f"#{s.index} {s.title}" for s in bg_slides[:4]),
-                    fix=f"將背景與立法沿革壓縮至 ≤ 25%（{minutes} 分鐘內控制在 {minutes * 0.25:.0f} 分鐘以內），把主要時間留給核心論證與研究結果。",
+                    fix=f"將背景與立法沿革壓縮至實質內容頁 ≤ 25%（{minutes} 分鐘內控制在 {minutes * 0.25:.0f} 分鐘以內），把主要時間留給核心論證與研究結果。",
                 )
             )
         elif bg_ratio > 0.25:
@@ -1527,7 +1673,7 @@ def audit_slides(
                     severity="BLOCK",
                     location="簡報結構",
                     message="缺少「核心分析／論述脈絡」頁面，無法呈現作者主要法律／社科論證",
-                    excerpt="core_slides = 0",
+                    excerpt="（核心分析頁數為 0）",
                     fix="增設核心爭點、關鍵裁判評析或比較法對照頁，佔全場 ≥ 50% 時間。",
                 )
             )
@@ -1538,7 +1684,7 @@ def audit_slides(
                     severity="BLOCK",
                     location="簡報結構",
                     message="缺少「研究結果／結論」頁面",
-                    excerpt="conclusion_slides = 0",
+                    excerpt="（結論頁數為 0）",
                     fix="補上明確的結論與建議頁（佔最後 15%–20% 時間），勿講到一半時間到卻未亮出結論。",
                 )
             )
@@ -1718,7 +1864,7 @@ def extract_drill_targets(
         slots.append(
             {
                 "slot": "Q4｜簡報脫稿解說與銜接",
-                "target": f"投影片 #{ds['index']}「{ds['title']}」（全份最密 {ds['char_count']} 字）",
+                "target": f"投影片 #{ds['index']}「{ds['title']}」（全份字數最多，共 {ds['char_count']} 字）",
                 "angle": "要求不看備忘稿，30 秒講清楚這頁要證明什麼、以及下一頁怎麼承接。",
             }
         )
@@ -1727,7 +1873,7 @@ def extract_drill_targets(
             {
                 "slot": "Q4｜核心論述邏輯鏈檢驗",
                 "target": "各章節推論銜接",
-                "angle": "要求用 45 秒一口氣串起「問題意識 → 核心論證 → 結論」，檢查有無邏輯斷層。",
+                "angle": "要求用 45 秒一口氣串起「問題意識 → 核心論證 → 結論」，並脫稿延伸說明關鍵論點。",
             }
         )
 
@@ -1746,7 +1892,7 @@ def extract_drill_targets(
             {
                 "slot": "Q5｜結論落地與具體建議",
                 "target": conclusion_claims[0]["excerpt"] if conclusion_claims else "結論建議",
-                "angle": "追問本文所提修法或實務審查基準的具體操作門檻與潛在副作用。",
+                "angle": "追問本文所提修法或實務審查基準的具體操作門檻、與既有文獻差異及潛在副作用。",
             }
         )
 
@@ -1765,14 +1911,14 @@ def format_drill_report(target_label: str, plan: dict[str, object]) -> str:
     lines: list[str] = [
         "=== TW Academic Report Gate (drill) ===",
         f"Target : {target_label}",
-        "Next   : 依 references/oral-defense-drill.md 一次問 1 題，每題追問 1 輪後給講評，5 題結束產出上台急救卡。",
+        "Next   : 依 references/oral-defense-drill.md 一次問 1 題，每題追問 1 輪後給 3 行講評，5 題結束產出上台急救卡。",
         "",
         "--- 5 題教授抽考藍圖（依實際稿件抽出） ---",
     ]
     slots = plan["exam_blueprint"]
     assert isinstance(slots, list)
-    for i, s in enumerate(slots, start=1):
-        lines.append(f"{i}. {s['slot']}")
+    for s in slots:
+        lines.append(s["slot"])
         lines.append(f"   抽考點：{s['target']}")
         lines.append(f"   追問方向：{s['angle']}")
 
@@ -1799,7 +1945,7 @@ def format_drill_report(target_label: str, plan: dict[str, object]) -> str:
         )
         if sh.get("densest_slide"):
             ds = sh["densest_slide"]
-            lines.append(f"- 最密頁：#{ds['index']} {ds['title']}（{ds['char_count']} 字）")
+            lines.append(f"- 字數最多頁：#{ds['index']} {ds['title']}（{ds['char_count']} 字）")
         if sh.get("background_slides"):
             lines.append("- 背景／沿革頁：" + "、".join(sh["background_slides"]))
         if sh.get("abstract_title_slides"):
@@ -1844,13 +1990,13 @@ def format_report(
             f"(實質頁 {stats['content_slides']}：背景 {stats['background_slides']} / "
             f"核心 {stats['core_slides']} / 結論 {stats['conclusion_slides']}) | "
             f"備忘稿 {stats['slides_with_notes']}/{stats['total_slides']} 頁 "
-            f"({stats['total_notes_spoken_units']} 音節) | 目標 {stats['target_minutes']} 分鐘"
+            f"（約 {stats['total_notes_spoken_units']} 字）| 目標 {stats['target_minutes']} 分鐘"
         )
 
     if not findings:
         lines.append("")
         lines.append(
-            "All mechanical gates passed. Next step: run references/adversarial-audit.md or 'drill' mode for oral defense rehearsal."
+            "自動規則檢查已全部通過。下一步：依 references/adversarial-audit.md 完成交稿前盲審，或執行 drill 進入教授口試模擬演練。"
         )
     else:
         for sev_label, group in [("BLOCK (必須修正)", blocks), ("WARN (建議檢核)", warns)]:
@@ -1893,8 +2039,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_paper = sub.add_parser("paper", help="Audit a term paper (.md, .txt, .docx)")
-    p_paper.add_argument("file", type=Path, help="Path to paper file")
+    p_paper = sub.add_parser("paper", help="Audit a report (.md, .txt, .docx)")
+    p_paper.add_argument("file", type=Path, help="Path to report file")
     p_paper.add_argument(
         "--readable-langs",
         default="zh,en",
@@ -1907,15 +2053,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_slides = sub.add_parser("slides", help="Audit presentation slides (.pptx, .md, .txt)")
     p_slides.add_argument("file", type=Path, help="Path to slide deck file")
     p_slides.add_argument("--minutes", type=int, default=20, help="Target presentation time in minutes (default: 20)")
-    p_slides.add_argument("--paper", type=Path, default=None, help="Optional paper file to detect verbatim copy-paste dumps")
+    p_slides.add_argument("--paper", type=Path, default=None, help="Optional report file to detect verbatim copy-paste")
     p_slides.add_argument("--ignore", default="", help="Comma-separated rule IDs to skip")
     p_slides.add_argument("--strict", action="store_true", help="Fail (exit 1) on WARN as well as BLOCK")
     p_slides.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_drill = sub.add_parser("drill", help="Extract real exam targets from a paper and/or slides for oral defense Q&A rehearsal")
-    p_drill.add_argument("file", type=Path, help="Primary file: paper (.docx/.md/.txt) or slides (.pptx/.md)")
-    p_drill.add_argument("--slides", type=Path, default=None, help="Optional slide deck (.pptx/.md/.txt) when primary file is a paper")
-    p_drill.add_argument("--paper", type=Path, default=None, help="Optional paper (.docx/.md/.txt) when primary file is a slide deck")
+    p_drill = sub.add_parser("drill", help="Extract real exam targets from a report and/or slides for oral defense Q&A rehearsal")
+    p_drill.add_argument("file", type=Path, help="Primary file: report (.docx/.md/.txt) or slides (.pptx/.md/.txt)")
+    p_drill.add_argument("--slides", type=Path, default=None, help="Optional slide deck (.pptx/.md/.txt) when primary file is a report")
+    p_drill.add_argument("--paper", type=Path, default=None, help="Optional report (.docx/.md/.txt) when primary file is a slide deck")
     p_drill.add_argument("--minutes", type=int, default=20, help="Target presentation time in minutes (default: 20)")
     p_drill.add_argument("--json", action="store_true", help="Emit JSON output")
 

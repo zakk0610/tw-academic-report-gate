@@ -1,41 +1,45 @@
-# tw-academic-report-gate
+# 台灣法律與社科報告自檢與口試演練（tw-academic-report-gate）
 
-台灣法律與社會科學報告、口頭簡報的 **AI 自檢與口試演練 Skill**。交稿前先讓 AI 自動檢查（先列修改清單，你同意才改，不會自己亂改原文），上台前也能扮演教授一問一答抽考演練。支援 ChatGPT、Claude、Gemini 與 Antigravity。
+台灣法律與社會科學報告、口頭簡報的 **AI 自檢與口試演練工具**。交稿前先讓 AI 自動檢查（先列修改建議，使用者同意才會做任何修改），上台前也能讓 AI 扮演教授一問一答抽考。支援 ChatGPT、Claude、Gemini 等主流 AI 聊天室。
 
 ## 快速使用（AI 聊天視窗）
 
 1. 點本頁右上角綠色 **`Code`** → **`Download ZIP`** 下載。
-2. 打開 AI 聊天視窗（ChatGPT / Claude / Gemini），上傳 `.zip` 與你的報告或簡報（`.docx`、`.md`、`.pptx`）。
-   - *註：若介面不支援上傳 `.zip`（例如部分 Gemini 介面），請先解壓，改傳裡面的 `SKILL.md`、`scripts/verify_report.py` 與你的檔案。*
+2. 打開 ChatGPT、Claude 或 Gemini，上傳 `.zip` 與你的報告或簡報（支援 Word `.docx`、簡報 `.pptx`，以及 `.md`／`.txt`）。
+   - *註：若介面不能直接傳 `.zip`（如部分 Gemini 介面），請先解壓縮，改傳 `SKILL.md`、`scripts/verify_report.py`、`references/` 資料夾內的檔案，以及你的報告或簡報。*
 3. 看你要檢查還是練口試，挑一段貼上送出：
+   - *若會德文／日文，或報告時間不是 20 分鐘，貼上後改掉【】內的字即可。*
 
 ### 用法 A｜檢查報告或簡報
 ```text
-先解壓並讀取這個壓縮檔裡的 SKILL.md，照裡面的步驟執行 scripts/verify_report.py 檢查我上傳的檔案。
-- 如果我上傳的是報告，我能親自核對原文的外語只有：中文、英文（若會德文或日文請自行修改）。
-- 如果我上傳的是簡報，我的報告時間上限是 20 分鐘（請依實際時間修改）。
-請先列出所有被擋下來的問題與修改建議清單，等我確認過再動手改寫，不要擅自改掉我的法條、判決字號或原意。
+請讀取 SKILL.md（若我上傳的是壓縮檔請先解壓縮），照裡面步驟執行 scripts/verify_report.py 檢查我上傳的檔案。
+- 如果我上傳的是報告，我能親自核對原文的語言只有：【中文、英文】。
+- 如果我上傳的是簡報，我的報告時間上限是【20】分鐘。
+請先列出所有檢查出的問題與修改建議清單，等我確認後再改寫，不要擅自改掉我的法條、判決字號或原意。
 ```
 
-### 用法 B｜模擬教授口試演練（一問一答）
+### 用法 B｜教授口試模擬演練（一問一答）
 ```text
-先解壓並讀取這個壓縮檔裡的 SKILL.md，進入「口試模擬模式」。先用 scripts/verify_report.py drill 抽出我上傳的報告或簡報考點，扮演指導教授一次問我一題，等我回答後再追問並給講評，5 題結束後幫我整理上台急救卡。
+請讀取 SKILL.md（若我上傳的是壓縮檔請先解壓縮），進入「教授口試模擬演練」。先用 scripts/verify_report.py drill 抽出我上傳稿件的考點，扮演指導教授一次問我一題，等我回答後追問一輪並講評，5 題結束後幫我整理上台急救卡。
 ```
+
+- **免費版或無法執行腳本的純文字對話**：直接複製 [`SKILL.md`](SKILL.md) 貼在對話開頭，再貼上你的報告或簡報內容，請 AI 逐段檢查或模擬教授口試演練。
 
 ---
 
-### 如果你用的是 AI Agent（Antigravity / Claude Code / Codex / Gemini CLI / Cursor）
-不用手動下載，直接貼這句給你的 Agent 幫你裝就好：
+## 進階安裝（免每次重傳）
+
+### AI Agent（Antigravity / Claude Code / Codex / Gemini CLI / Cursor）
+不用手動下載，直接貼給 Agent 安裝：
 
 ```text
 幫我從 GitHub 安裝這個 Skill：https://github.com/zakk0610/tw-academic-report-gate
 ```
 
-### 想長期裝在網頁版 AI（免每次重傳）
-- **Claude 網頁版**：`Customize > Skills` 上傳 `.zip`（需開啟 Code Execution）。
+### 網頁版 AI 長期安裝
+- **Claude 網頁版**：`Customize > Skills` 上傳 `.zip`（需先在設定開啟程式碼執行功能／Code Execution）。
 - **ChatGPT 網頁版**：`Plugins > Plugin Directory > Skills` 上傳 `.zip`（依方案開放）。
 - **Gemini 網頁版**：在 Skills 建立新技能，貼入 `SKILL.md` 內容並附加 `scripts/verify_report.py` 與 `references/` 檔案（不支援直接上傳 `.zip`）。
-- **不能執行 Python 的純文字對話**：複製 [`SKILL.md`](SKILL.md) 貼在對話開頭，再貼上報告請 AI 逐段檢查或模擬口試提問。
 
 ---
 
@@ -43,7 +47,7 @@
 
 遇到誤判、想補充規則，或不同科系有需要調整的地方，歡迎聯絡作者：
 - **Email**：`zakk0610@gmail.com`（直接寄信附上問題說明或匿名例句即可）
-- **GitHub Issues**：[開啟新 Issue](https://github.com/zakk0610/tw-academic-report-gate/issues)
+- **GitHub 問題回報**：[線上填寫回報（GitHub Issues）](https://github.com/zakk0610/tw-academic-report-gate/issues)
 
 ---
 
@@ -56,7 +60,7 @@
 # 跨平台 Skills CLI 安裝
 npx skills add zakk0610/tw-academic-report-gate
 
-# 本機執行檢查、抽出試題考點與文件自檢
+# 本機執行檢查、抽出口試考點與文件自檢
 python3 scripts/verify_report.py doctor
 python3 scripts/verify_report.py paper 報告.docx --readable-langs zh,en
 python3 scripts/verify_report.py slides 簡報.pptx --minutes 20 --paper 報告.docx
@@ -65,7 +69,7 @@ python3 -B scripts/lint_docs.py
 python3 -B scripts/test_verify_report.py
 ```
 
-- 選配台灣法源檢索 MCP（零強制相依）：[lawchat-oss/mcp-taiwan-legal-db](https://github.com/lawchat-oss/mcp-taiwan-legal-db)（MIT）
+- 選配台灣法源查證 MCP（非必要）：[lawchat-oss/mcp-taiwan-legal-db](https://github.com/lawchat-oss/mcp-taiwan-legal-db)（MIT）
 - 檔案結構：`SKILL.md`、`scripts/verify_report.py`、`scripts/lint_docs.py`、`scripts/test_verify_report.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`
 
 </details>
@@ -74,5 +78,5 @@ python3 -B scripts/test_verify_report.py
 
 ## 免責聲明與授權
 
-- 腳本通過僅代表通過文字與格式檢查，**不代表**法理正確、引註為真或免除學術倫理責任；法條、判決、外文與數據仍須作者親自核對。
-- 本專案採 [MIT License](LICENSE) 開源；將規則編碼為驗證腳本的設計理念受 [pstack](https://github.com/cursor/plugins/tree/main/pstack)（MIT）啟發，所有規則與程式碼均獨立撰寫。
+- 通過檢查僅代表符合文字與格式規範，**不代表**法理正確、引註為真或免除學術倫理責任；法條、判決、外文與數據仍須作者親自核對。上傳前請先移除個人隱私或具保密義務的資料。
+- 本專案採 [MIT License](LICENSE) 開源；用自動化腳本把關寫作規則的設計理念受 [pstack](https://github.com/cursor/plugins/tree/main/pstack)（MIT）啟發，所有規則與程式碼均獨立撰寫。
