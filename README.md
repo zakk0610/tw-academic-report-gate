@@ -1,13 +1,13 @@
 # tw-academic-report-gate
 
-給台灣法律與社會科學報告、口頭簡報用的 **AI 自檢與口試演練 Skill**。交稿前讓 AI 先做自動檢查（先列清單、經你確認才改寫，不會自己亂改原文），上台前也能讓 AI 扮演教授一問一答抽考演練。支援 ChatGPT、Claude、Gemini 與 Antigravity。
+台灣法律與社會科學報告、口頭簡報的 **AI 自檢與口試演練 Skill**。交稿前先讓 AI 自動檢查（先列修改清單，你同意才改，不會自己亂改原文），上台前也能扮演教授一問一答抽考演練。支援 ChatGPT、Claude、Gemini 與 Antigravity。
 
 ## 快速使用（AI 聊天視窗）
 
 1. 點本頁右上角綠色 **`Code`** → **`Download ZIP`** 下載。
 2. 打開 AI 聊天視窗（ChatGPT / Claude / Gemini），上傳 `.zip` 與你的報告或簡報（`.docx`、`.md`、`.pptx`）。
    - *註：若介面不支援上傳 `.zip`（例如部分 Gemini 介面），請先解壓，改傳裡面的 `SKILL.md`、`scripts/verify_report.py` 與你的檔案。*
-3. 依需求選擇以下其中一段指令貼上送出：
+3. 看你要檢查還是練口試，挑一段貼上送出：
 
 ### 用法 A｜檢查報告或簡報
 ```text
@@ -56,16 +56,17 @@
 # 跨平台 Skills CLI 安裝
 npx skills add zakk0610/tw-academic-report-gate
 
-# 本機執行檢查或抽出試題考點
+# 本機執行檢查、抽出試題考點與文件自檢
 python3 scripts/verify_report.py doctor
 python3 scripts/verify_report.py paper 報告.docx --readable-langs zh,en
 python3 scripts/verify_report.py slides 簡報.pptx --minutes 20 --paper 報告.docx
 python3 scripts/verify_report.py drill 報告.docx --slides 簡報.pptx --minutes 20
+python3 -B scripts/lint_docs.py
 python3 -B scripts/test_verify_report.py
 ```
 
 - 選配台灣法源檢索 MCP（零強制相依）：[lawchat-oss/mcp-taiwan-legal-db](https://github.com/lawchat-oss/mcp-taiwan-legal-db)（MIT）
-- 檔案結構：`SKILL.md`、`scripts/verify_report.py`、`scripts/test_verify_report.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`
+- 檔案結構：`SKILL.md`、`scripts/verify_report.py`、`scripts/lint_docs.py`、`scripts/test_verify_report.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`
 
 </details>
 
@@ -73,5 +74,5 @@ python3 -B scripts/test_verify_report.py
 
 ## 免責聲明與授權
 
-- 腳本通過僅代表通過靜態檢查，**不代表**法理正確、引註為真或免除學術倫理責任；法條、判決、外文與數據仍須作者親自核對。
-- 本專案採 [MIT License](LICENSE) 開源；腳本閘門設計理念受 [pstack](https://github.com/cursor/plugins/tree/main/pstack)（MIT）啟發，所有規則與程式碼均獨立撰寫。
+- 腳本通過僅代表通過文字與格式檢查，**不代表**法理正確、引註為真或免除學術倫理責任；法條、判決、外文與數據仍須作者親自核對。
+- 本專案採 [MIT License](LICENSE) 開源；將規則編碼為驗證腳本的設計理念受 [pstack](https://github.com/cursor/plugins/tree/main/pstack)（MIT）啟發，所有規則與程式碼均獨立撰寫。

@@ -483,6 +483,36 @@ class VerifyReportTests(unittest.TestCase):
             self.assertEqual(code_s, 0, msg=err_s)
             self.assertIn("=== TW Academic Report Gate (drill) ===", out_s)
 
+    def test_lint_docs_catches_translationese_and_passes_clean_repo(self) -> None:
+        lint_script = SCRIPT_PATH.parent / "lint_docs.py"
+        # 1. Real repository must pass
+        proc_ok = subprocess.run(
+            [sys.executable, "-B", str(lint_script)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_ok.returncode, 0, msg=proc_ok.stdout + proc_ok.stderr)
+
+        # 2. Synthetic bad README must fail D1, D2, D3
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "SKILL.md").write_text("---\nname: demo\ndescription: demo\n---\n# Demo\n", encoding="utf-8")
+            (root / "README.md").write_text(
+                "# Demo\n\n給台灣法律報告用的工具。經你確認後才動手。完全不需要懂程式，避免擅自洗稿。\n",
+                encoding="utf-8",
+            )
+            proc_bad = subprocess.run(
+                [sys.executable, "-B", str(lint_script), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_bad.returncode, 1)
+            self.assertIn("經你確認", proc_bad.stdout)
+            for code_tag in ("[D1]", "[D2]", "[D3]"):
+                self.assertIn(code_tag, proc_bad.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
