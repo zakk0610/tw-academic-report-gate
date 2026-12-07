@@ -796,6 +796,109 @@ class VerifyReportTests(unittest.TestCase):
             for tag in ("[D1]", "[D3]", "[D4]"):
                 self.assertIn(tag, proc_l.stdout, msg=proc_l.stdout)
 
+    def test_round2_realworld_corpus_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+
+            # 1. Spaced TW court/constitutional citations ("110 年度簡上字第573 號", "釋字第509 號", "111 年憲判字第12 號")
+            p_spaced = t / "spaced_cites.md"
+            p_spaced.write_text(
+                "## 壹、實務見解\n"
+                "臺灣桃園地方法院110 年度簡上字第573 號刑事判決、司法院釋字第509 號解釋與111 年憲判字第12 號判決皆涉及言論自由審查。\n",
+                encoding="utf-8",
+            )
+            c, out, _ = run_cli("paper", str(p_spaced), "--json")
+            self.assertEqual(c, 1, msg=f"Spaced citations must trigger R4A BLOCK: {out}")
+            self.assertIn("R4A", {f["rule_id"] for f in json.loads(out)["findings"] if f["severity"] == "BLOCK"})
+            c_d, out_d, _ = run_cli("drill", str(p_spaced), "--json")
+            self.assertEqual(c_d, 0)
+            self.assertGreaterEqual(len(json.loads(out_d)["cited_authorities"]), 3, msg=out_d)
+
+            # 2. TW humanities/social-science section headings ("參考書目", "註腳", "小結")
+            p_sec = t / "tw_headings.md"
+            p_sec.write_text(
+                "# 網路社群研究\n\n"
+                "## 壹、分析\n"
+                "本文檢視台灣網路論壇互動特性並提出觀察。\n\n"
+                "## 貳、小結\n"
+                "受限於篇幅與時間，本文未能納入跨境訪談，此為研究限制。\n\n"
+                "## 參考書目\n"
+                "黃厚銘、林意仁(2013)。〈流動的群聚〉。《新聞學研究》第115期，頁1-50。\n\n"
+                "## 註腳\n"
+                "張三(2024)。網路文化研究。https://example.org/test\n",
+                encoding="utf-8",
+            )
+            c, out, _ = run_cli("paper", str(p_sec), "--json")
+            data = json.loads(out)
+            self.assertEqual(c, 1, msg=out)
+            self.assertEqual(data["stats"]["conclusion_paragraphs"], 1, msg=data["stats"])
+            block_ids = {f["rule_id"] for f in data["findings"] if f["severity"] == "BLOCK"}
+            all_ids = {f["rule_id"] for f in data["findings"]}
+            self.assertIn("R6A", block_ids, msg=f"'小結' must be classified as conclusion for R6A: {data['findings']}")
+            self.assertNotIn("R1B", all_ids, msg=f"'參考書目' entries must NOT trigger R1B: {data['findings']}")
+
+            # 3. Cover slide with '評析' in thesis title + '研究架構與時間分配' outline slide excluded from content_slides
+            p_cover = t / "cover_role.pptx"
+            build_minimal_pptx(
+                p_cover,
+                [
+                    ("公然侮辱罪合憲性限縮評析", ["113年憲判字第3號研討報告｜15 分鐘"], "開場。"),
+                    ("研究架構與時間分配", ["1. 背景（2分）", "2. 評析（10分）", "3. 結論（2分）"], "說明架構。"),
+                    ("刑法309條沿革", ["民國24年制定背景"], "背景。"),
+                    ("核心爭點評析", ["表意脈絡審查基準"], "核心。"),
+                    ("原因案件比較", ["鄰里衝突與公共思辯"], "比較。"),
+                    ("研究結論與建議", ["建立脈絡檢核基準"], "結論。"),
+                ],
+            )
+            c, out, _ = run_cli("slides", str(p_cover), "--minutes", "15", "--json")
+            data_s = json.loads(out)
+            self.assertEqual(c, 0, msg=out)
+            self.assertEqual(data_s["stats"]["content_slides"], 4, msg=data_s["stats"])
+
+            # 4. R1A catches legal verb "未必享有"
+            p_r1 = t / "r1_verb.md"
+            p_r1.write_text(
+                "## 壹、實務分析\n"
+                "演算法創作未必享有著作權。科技演進快速，實務仍存高度爭議。\n",
+                encoding="utf-8",
+            )
+            c, out, _ = run_cli("paper", str(p_r1), "--json")
+            self.assertEqual(c, 1, msg=out)
+            self.assertIn("R1A", {f["rule_id"] for f in json.loads(out)["findings"] if f["severity"] == "BLOCK"})
+
+            # 5. PPTX single table cell with >60-char prose dump BLOCKs under R5A even WITHOUT --paper
+            ns_p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+            ns_a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+            ns_r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            ns_rel = "http://schemas.openxmlformats.org/package/2006/relationships"
+            p_tbl_dump = t / "tbl_prose_dump.pptx"
+            prose = (
+                "憲法第11條規定人民之言論自由應予保障，其目的在保障言論之自由流通，使人民得以從自主多元之言論市場獲得充分資訊，"
+                "並使人民得以有效監督政府，從而健全民主政治之發展，國家自應給予最大限度之保障。"
+            )
+            with zipfile.ZipFile(p_tbl_dump, "w") as zf:
+                zf.writestr(
+                    "ppt/slides/slide1.xml",
+                    f'<p:sld xmlns:p="{ns_p}" xmlns:a="{ns_a}"><p:cSld><p:spTree>'
+                    '<p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
+                    '<p:txBody><a:p><a:r><a:t>表格文字牆測試</a:t></a:r></a:p></p:txBody></p:sp>'
+                    '<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>'
+                    f'<a:tc><a:txBody><a:p><a:r><a:t>{prose}</a:t></a:r></a:p></a:txBody></a:tc>'
+                    "</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+                    "</p:spTree></p:cSld></p:sld>",
+                )
+                zf.writestr(
+                    "ppt/presentation.xml",
+                    f'<p:presentation xmlns:p="{ns_p}" xmlns:r="{ns_r}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
+                )
+                zf.writestr(
+                    "ppt/_rels/presentation.xml.rels",
+                    f'<Relationships xmlns="{ns_rel}"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+                )
+            c, out, _ = run_cli("slides", str(p_tbl_dump), "--minutes", "20", "--json")
+            self.assertEqual(c, 1, msg=out)
+            self.assertIn("R5A", {f["rule_id"] for f in json.loads(out)["findings"] if f["severity"] == "BLOCK"})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

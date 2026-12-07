@@ -72,6 +72,7 @@ class Slide:
     char_count: int
     notes_spoken_units: int
     role: str  # cover | outline | background | core | conclusion | references | unknown
+    long_table_cells: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -101,8 +102,8 @@ TW_SECTION_HEADING_RE = re.compile(
     r"\d+\.\d*\s+)"
 )
 STANDALONE_HEADING_RE = re.compile(
-    r"^(緒論|前言|導論|序論|結論|結語|代結論|總結|結論與建議|結語與建議|"
-    r"研究結論|參考文獻|參考資料|引用文獻|附錄|註釋)$"
+    r"^(緒論|前言|導論|序論|結論|結語|代結論|總結|小結|結論與建議|結語與建議|"
+    r"研究結論|參考文獻|參考書目|參考資料|引用文獻|附錄|註釋|註腳)$"
 )
 MD_BULLET_RE = re.compile(r"^\s*(?:[-*+•●▪]|\d+[.)])\s+(.+)$")
 MD_FOOTNOTE_DEF_RE = re.compile(r"^\[\^[^\]]+\]:\s*(.*)$")
@@ -158,10 +159,11 @@ def trim_excerpt(text: str, limit: int = 84) -> str:
 # ---------------------------------------------------------------------------
 
 ROLE_REFERENCES_RE = re.compile(
-    r"(參考文獻|參考資料|引用文獻|附錄|註釋|Bibliography|References)", re.IGNORECASE
+    r"(參考文獻|參考書目|參考資料|引用文獻|附錄|註釋|註腳|附註|Bibliography|References)",
+    re.IGNORECASE,
 )
 ROLE_CONCLUSION_RE = re.compile(
-    r"(結論|結語|代結論|總結|總結論|研究結論|Conclusion)", re.IGNORECASE
+    r"(結論|結語|代結論|總結|總結論|研究結論|小結|Conclusion)", re.IGNORECASE
 )
 ROLE_INTRO_RE = re.compile(
     r"(緒論|前言|導論|序論|研究背景|研究動機|研究目的|研究方法|研究範圍|研究限制|問題意識|Introduction)",
@@ -479,14 +481,15 @@ def load_paper(path: Path) -> PaperDoc:
 # ---------------------------------------------------------------------------
 
 SLIDE_REFERENCES_RE = re.compile(
-    r"(參考文獻|引用文獻|參考資料|Q\s*&\s*A|敬請指教|感謝聆聽|謝謝指教|Thank\s*You)",
+    r"(參考文獻|參考書目|引用文獻|參考資料|Q\s*&\s*A|敬請指教|感謝聆聽|謝謝指教|Thank\s*You)",
     re.IGNORECASE,
 )
 SLIDE_OUTLINE_RE = re.compile(
-    r"(大綱|目錄|簡報架構|報告大綱|報告流程|議程|Agenda|Outline)", re.IGNORECASE
+    r"(大綱|目錄|簡報架構|報告架構|報告大綱|報告流程|議程|研究架構與時間分配|研究架構與配時|Agenda|Outline)",
+    re.IGNORECASE,
 )
 SLIDE_CONCLUSION_RE = re.compile(
-    r"(結論|結語|研究結果|研究發現|核心發現|修法建議|政策建議|實務建議|總結|Conclusion|Findings)",
+    r"(結論|結語|研究結果|研究發現|核心發現|修法建議|政策建議|實務建議|總結|小結|Conclusion|Findings)",
     re.IGNORECASE,
 )
 SLIDE_BACKGROUND_RE = re.compile(
@@ -503,7 +506,14 @@ SLIDE_CORE_RE = re.compile(
 
 
 def classify_slide_role(index: int, total: int, title: str, body: str) -> str:
-    if index == 1 and not SLIDE_CORE_RE.search(title) and not SLIDE_BACKGROUND_RE.search(title):
+    if (
+        index == 1
+        and total >= 3
+        and not SLIDE_BACKGROUND_RE.search(title)
+        and not SLIDE_CONCLUSION_RE.search(title)
+        and not re.match(r"^第\s*1\s*頁", title)
+        and count_cjk_and_words(body) <= 60
+    ):
         return "cover"
     if SLIDE_REFERENCES_RE.search(title):
         return "references"
@@ -558,10 +568,12 @@ def _resolve_pptx_slide_paths(zf: zipfile.ZipFile) -> list[str]:
     return fallback
 
 
-def _build_slides(parsed_raw: list[tuple[str, list[str], list[str], str]]) -> list[Slide]:
+def _build_slides(
+    parsed_raw: list[tuple[str, list[str], list[str], list[str], str]]
+) -> list[Slide]:
     total = len(parsed_raw)
     result: list[Slide] = []
-    for idx, (title, bullets, table_rows, notes) in enumerate(parsed_raw, start=1):
+    for idx, (title, bullets, table_rows, long_table_cells, notes) in enumerate(parsed_raw, start=1):
         body_text = "\n".join(bullets + table_rows)
         combined = f"{title}\n{body_text}".strip()
         role = classify_slide_role(idx, total, title, body_text)
@@ -575,6 +587,7 @@ def _build_slides(parsed_raw: list[tuple[str, list[str], list[str], str]]) -> li
                 char_count=count_cjk_and_words(combined),
                 notes_spoken_units=count_spoken_units(notes),
                 role=role,
+                long_table_cells=long_table_cells,
             )
         )
     return result
@@ -586,7 +599,7 @@ def load_slides_pptx(path: Path) -> list[Slide]:
         "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
         "rel": "http://schemas.openxmlformats.org/package/2006/relationships",
     }
-    slides_raw: list[tuple[str, list[str], list[str], str]] = []
+    slides_raw: list[tuple[str, list[str], list[str], list[str], str]] = []
     with zipfile.ZipFile(path, "r") as zf:
         names = set(zf.namelist())
         slide_paths = _resolve_pptx_slide_paths(zf)
@@ -595,6 +608,7 @@ def load_slides_pptx(path: Path) -> list[Slide]:
             title = ""
             bullets: list[str] = []
             table_rows: list[str] = []
+            long_table_cells: list[str] = []
 
             for sp in root.findall(".//p:sp", ns):
                 ph = sp.find(".//p:nvSpPr/p:nvPr/p:ph", ns)
@@ -618,7 +632,7 @@ def load_slides_pptx(path: Path) -> list[Slide]:
                     bullets.extend(para_lines)
 
             # Collect table rows separately from bullets so compact comparison tables
-            # do not trip bullet-count limits, while char_count and R5B still inspect them.
+            # do not trip bullet-count limits, while >60-char cells still trip R5A.
             for tr in root.findall(".//a:tbl/a:tr", ns):
                 row_cells: list[str] = []
                 for tc in tr.findall("a:tc", ns):
@@ -627,6 +641,8 @@ def load_slides_pptx(path: Path) -> list[Slide]:
                     ).strip()
                     if cell_text:
                         row_cells.append(cell_text)
+                        if count_cjk_and_words(cell_text) > 60:
+                            long_table_cells.append(cell_text)
                 if row_cells:
                     table_rows.append("｜".join(row_cells))
 
@@ -664,7 +680,7 @@ def load_slides_pptx(path: Path) -> list[Slide]:
                             notes = "\n".join(note_parts)
                         break
 
-            slides_raw.append((title, bullets, table_rows, notes))
+            slides_raw.append((title, bullets, table_rows, long_table_cells, notes))
 
     return _build_slides(slides_raw)
 
@@ -680,7 +696,7 @@ def load_slides_markdown(path: Path) -> list[Slide]:
             if c.strip()
         ]
 
-    parsed_raw: list[tuple[str, list[str], list[str], str]] = []
+    parsed_raw: list[tuple[str, list[str], list[str], list[str], str]] = []
     for chunk in chunks:
         notes_parts: list[str] = []
 
@@ -698,6 +714,7 @@ def load_slides_markdown(path: Path) -> list[Slide]:
         title = ""
         bullets: list[str] = []
         table_rows: list[str] = []
+        long_table_cells: list[str] = []
         in_notes_block = False
         for line in chunk.splitlines():
             s = line.strip()
@@ -724,7 +741,12 @@ def load_slides_markdown(path: Path) -> list[Slide]:
                 continue
             if s.startswith("|") and s.endswith("|"):
                 if not re.match(r"^\|[\s:|-]+\|$", s):
-                    table_rows.append(strip_markdown_inline(s.strip("|").strip()))
+                    cells = [strip_markdown_inline(c.strip()) for c in s.strip("|").split("|") if c.strip()]
+                    for c in cells:
+                        if count_cjk_and_words(c) > 60:
+                            long_table_cells.append(c)
+                    if cells:
+                        table_rows.append("｜".join(cells))
                 continue
             m_b = MD_BULLET_RE.match(line)
             if m_b:
@@ -734,7 +756,7 @@ def load_slides_markdown(path: Path) -> list[Slide]:
 
         if not title and bullets:
             title = bullets.pop(0)
-        parsed_raw.append((title, bullets, table_rows, "\n".join(notes_parts).strip()))
+        parsed_raw.append((title, bullets, table_rows, long_table_cells, "\n".join(notes_parts).strip()))
 
     return _build_slides(parsed_raw)
 
@@ -779,7 +801,7 @@ def load_slides(path: Path) -> list[Slide]:
 
 # R1: Conclusion-first sentence opener (English topic-sentence style in Chinese prose)
 R1_VERDICT_RE = re.compile(
-    r"(未必(?:等於|構成|成立|屬於|適用|意味|代表|等同|必然|當然)|"
+    r"(未必(?:等於|構成|成立|屬於|適用|意味|代表|等同|必然|當然|享有|具有|負有|承擔|違反|侵害|免除)|"
     r"並非(?:單純|必然|當然|等同|僅限|唯一|絕對|毫無)|"
     r"(?:不|絕非|難謂)(?:等於|代表|意味|構成|等同)|"
     r"(?:本質|實質|核心|關鍵)上?(?:係|是|在於|並非|乃)|"
@@ -789,10 +811,10 @@ R1_VERDICT_RE = re.compile(
     r"^(?:換言之|簡言之|總結而言|總之|質言之)[，,])"
 )
 R1_ISSUE_FRAME_RE = re.compile(
-    r"(是否|如何|爭點在於|問題在於|第\d+條|判決|見解|脈絡|探討|檢視|茲分述|以下分述|如下)"
+    r"(是否|如何|爭點在於|問題在於|第\s*\d+\s*條|判決|見解|脈絡|探討|檢視|茲分述|以下分述|如下)"
 )
 R1_REASONING_RE = re.compile(
-    r"(因為|係因|理由在於|蓋|觀諸|依據|依.{0,12}第\d+條|判決指出|法院認為|"
+    r"(因為|係因|理由在於|蓋|觀諸|依據|依.{0,12}第\s*\d+\s*條|判決指出|法院認為|"
     r"構成要件|要件|乃因|源自|推論|由.{1,10}觀之|細繹|理由係|主因)"
 )
 
@@ -813,7 +835,7 @@ R2_HEDGE_OPEN_RE = re.compile(
     r"值得注意的是|須注意的是|需要指出的是|不可否認的是)[，,、]?"
 )
 R2_CONCRETE_SCOPE_RE = re.compile(
-    r"(第\d+條|\d{2,3}年度.{1,8}字第\d+號|釋字第\d+號|\d{4}年|修法|"
+    r"(第\s*\d+\s*條|\d{2,3}\s*年度?.{1,8}字第\s*\d+\s*號|釋字第\s*\d+\s*號|\d{4}\s*年|修法|"
     r"因.{2,24}(?:故|致|而)|係因|僅及於|限於.{2,16}(?:要件|情形|類型)|射程)"
 )
 
@@ -835,18 +857,18 @@ R3_PAIRED_CONTRAST_RE = re.compile(
     r"不同於.{1,15}(?:採|以|將))"
 )
 R3_CONCRETE_ANCHOR_RE = re.compile(
-    r"(第\d+條|判決|裁定|釋字|從屬性|條款|規定|構成要件|保護法益|舉證責任|主管機關|"
+    r"(第\s*\d+\s*條|判決|裁定|釋字|從屬性|條款|規定|構成要件|保護法益|舉證責任|主管機關|"
     r"審查標準|法定刑|程序要件|賠償範圍|監理機制|授權依據|處罰範圍|義務|門檻|指標|\d+(?:\.\d+)?%)"
 )
 
 # R4: Authority stacking & missing own legal analysis
 R4_AUTHORITY_RE = re.compile(
-    r"(?:(?:最高法院|最高行政法院|臺灣高等法院|高等法院|地方法院|憲法法庭|智慧財產及商業法院|懲戒法院)?"
-    r"\d{2,3}年度?.{1,8}字第\d+號(?:判決|裁定)?|"
+    r"(?:(?:最高法院|最高行政法院|臺灣高等法院|高等法院|臺灣.{1,3}地方法院|地方法院|憲法法庭|智慧財產及商業法院|懲戒法院)?"
+    r"\s*\d{2,3}\s*年度?\s*[^\s，。；、（）()]{1,8}字第\s*\d+\s*號(?:刑事|民事|行政)?(?:判決|裁定)?|"
     r"(?:最高法院|最高行政法院|臺灣高等法院|高等法院|地方法院)"
-    r"\d{2,3}(?:台上|台抗|台簡|台非|上字|勞上|訴字|判字|裁字|簡上|易字|矚上)\d+(?:號)?(?:判決|裁定)?|"
-    r"(?:司法院)?釋字第\d+號(?:解釋)?|"
-    r"憲判字第\d+號|"
+    r"\s*\d{2,3}\s*(?:台上|台抗|台簡|台非|上字|勞上|訴字|判字|裁字|簡上|易字|矚上)\s*\d+(?:\s*號)?(?:判決|裁定)?|"
+    r"(?:司法院)?釋字第\s*\d+\s*號(?:解釋)?|"
+    r"(?:\d{2,3}\s*年\s*)?憲判字第\s*\d+\s*號(?:判決)?|"
     r"大法庭(?:裁定)?|"
     r"法律座談會(?:研討結果|意見)?|"
     r"(?:民事|刑事)庭會議決議|庭長法官聯席會議決議|"
@@ -863,7 +885,7 @@ R4_ANALYSIS_RE = re.compile(
 )
 R4_SUMMARY_RE = re.compile(
     r"(實務見解(?:認為|指出|多採)|學說(?:上有|分為|見解)|肯定說|否定說|折衷說|"
-    r"甲說|乙說|丙說|依.{1,14}第\d+條規定|判決(?:指出|認為|意旨)|座談會(?:意見|認為|決議)|"
+    r"甲說|乙說|丙說|依.{1,14}第\s*\d+\s*條規定|判決(?:指出|認為|意旨)|座談會(?:意見|認為|決議)|"
     r"多數說|少數說)"
 )
 
@@ -1721,7 +1743,7 @@ def audit_slides(
 
         # R5A: Wall of text / full-prose dump on slide
         long_bullets = [b for b in s.bullets if count_cjk_and_words(b) > 45]
-        if s.char_count > 160 or len(s.bullets) > 7 or len(long_bullets) >= 2:
+        if s.char_count > 160 or len(s.bullets) > 7 or len(long_bullets) >= 2 or s.long_table_cells:
             reasons: list[str] = []
             if s.char_count > 160:
                 reasons.append(f"單頁 {s.char_count} 字（上限 160）")
@@ -1729,14 +1751,17 @@ def audit_slides(
                 reasons.append(f"共 {len(s.bullets)} 點（上限 7）")
             if len(long_bullets) >= 2:
                 reasons.append(f"{len(long_bullets)} 條逾 45 字長句")
+            if s.long_table_cells:
+                reasons.append(f"表格單格含 {count_cjk_and_words(s.long_table_cells[0])} 字長文（上限 60）")
+            sample_long = long_bullets[0] if long_bullets else (s.long_table_cells[0] if s.long_table_cells else s.body_text)
             add(
                 Finding(
                     rule_id="R5A",
                     severity="BLOCK",
                     location=loc,
                     message=f"投影片文字過密（{'；'.join(reasons)}），疑似直接塞入報告正文",
-                    excerpt=trim_excerpt(long_bullets[0] if long_bullets else s.body_text),
-                    fix="每頁濃縮為 3–5 條關鍵詞／短句（每條 ≤ 25 字），詳細論述移入口頭講解或備忘稿。",
+                    excerpt=trim_excerpt(sample_long),
+                    fix="每頁濃縮為 3–5 條關鍵詞／短句（每條 ≤ 25 字；表格單格 ≤ 60 字），詳細論述移入口頭講解或備忘稿。",
                 )
             )
         elif s.char_count > 120 or len(long_bullets) == 1:
