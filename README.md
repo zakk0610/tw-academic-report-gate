@@ -1,29 +1,34 @@
 # 台灣法律與社科報告自檢與口試演練（tw-academic-report-gate）
 
-台灣法律與社會科學報告、口頭簡報的 **AI 自檢與口試演練工具**。交稿前先讓 AI 自動檢查（先列修改建議，使用者同意才會做任何修改），上台前也能讓 AI 扮演教授一問一答抽考。支援 ChatGPT、Claude、Gemini 等主流 AI 聊天室。
+台灣法律與社會科學報告、口頭簡報的 **AI 自檢、書目查核與口試演練工具**。支援「法學」與「社會科學」兩套檢查標準避免跨領域誤判；沒指定用途時，AI 會先用兩題快選確認你是學生自檢、教師初篩還是口試演練（學生修訂會先列清單，使用者同意才會做任何修改）。支援 ChatGPT、Claude、Gemini 等主流 AI 聊天室。
 
 ## 快速使用（AI 聊天視窗）
 
 1. 點本頁右上角綠色 **`Code`** → **`Download ZIP`** 下載。
 2. 打開 ChatGPT、Claude 或 Gemini，上傳 `.zip` 與你的報告或簡報（支援 Word `.docx`、簡報 `.pptx`，以及 `.md`／`.txt`）。
-   - *註：若介面不能直接傳 `.zip`（如部分 Gemini 介面），請先解壓縮，改傳 `SKILL.md`、`scripts/verify_report.py`、`references/` 資料夾內的檔案，以及你的報告或簡報。*
-3. 看你要檢查還是練口試，挑一段貼上送出：
-   - *若會德文／日文，或報告時間不是 20 分鐘，貼上後改掉【】內的字即可。*
+   - *註：若介面不能直接傳 `.zip`（如部分 Gemini 介面），請先解壓縮，改傳 [`SKILL.md`](SKILL.md)、[`scripts/verify_report.py`](scripts/verify_report.py)、`references/` 資料夾內的檔案，以及你的報告或簡報。*
+3. 看你的需求挑一段貼上送出（若只想直接上傳檔案，也可以只說「請照 SKILL.md 開始」，AI 會先問一次模式與領域）：
+   - *若會德文／日文、改走社科標準，或報告時間不是 20 分鐘，貼上後改掉【】內的字即可。*
 
-### 用法 A｜檢查報告或簡報
+### 用法 A｜學生檢查報告或簡報（含待查書目清單）
 ```text
 請讀取 SKILL.md（若我上傳的是壓縮檔請先解壓縮），照裡面步驟執行 scripts/verify_report.py 檢查我上傳的檔案。
-- 如果我上傳的是報告，我能親自核對原文的語言只有：【中文、英文】。
+- 如果我上傳的是報告，領域是【法學／社會科學】，我能親自核對原文的語言只有：【中文、英文】，並請順便產出待查證的法源與書目清單（citations）。
 - 如果我上傳的是簡報，我的報告時間上限是【20】分鐘。
 請先列出所有檢查出的問題與修改建議清單，等我確認後再改寫，不要擅自改掉我的法條、判決字號或原意。
 ```
 
-### 用法 B｜教授口試模擬演練（一問一答）
+### 用法 B｜教師／助教初篩與約談出題（唯讀）
 ```text
-請讀取 SKILL.md（若我上傳的是壓縮檔請先解壓縮），進入「教授口試模擬演練」。先用 scripts/verify_report.py drill 抽出我上傳稿件的考點，扮演指導教授一次問我一題，等我回答後追問一輪並講評，5 題結束後幫我整理上台急救卡。
+請讀取 SKILL.md（若我上傳的是壓縮檔請先解壓縮），進入「模式 B｜教授／助教初篩與約談出題（唯讀）」，領域為【法學／社會科學】。請不要修改原檔，先用 scripts/verify_report.py 列出需優先人工抽查的書目／法源、結構疑點與 3–5 題辦公室約談追問題。
 ```
 
-- **免費版或無法執行腳本的純文字對話**：直接複製 [`SKILL.md`](SKILL.md) 貼在對話開頭，再貼上你的報告或簡報內容，請 AI 逐段檢查或模擬教授口試演練。
+### 用法 C｜教授口試模擬演練（一問一答）
+```text
+請讀取 SKILL.md（若我上傳的是壓縮檔請先解壓縮），進入「模式 C｜教授口試模擬演練」。先用 scripts/verify_report.py drill 抽出我上傳稿件的考點，扮演指導教授一次問我一題，等我回答後追問一輪並講評，5 題結束後幫我整理上台急救卡。
+```
+
+- **免費版或無法執行腳本的純文字對話**：直接複製 [`SKILL.md`](SKILL.md) 貼在對話開頭，再貼上你的報告或簡報內容，請 AI 逐段檢查、整理待查書目或模擬教授口試演練。
 
 ---
 
@@ -60,9 +65,11 @@
 # 跨平台 Skills CLI 安裝
 npx skills add zakk0610/tw-academic-report-gate
 
-# 本機執行檢查、抽出口試考點與文件自檢
+# 本機執行檢查、法源書目清單、抽出口試考點與文件自檢
 python3 scripts/verify_report.py doctor
-python3 scripts/verify_report.py paper 報告.docx --readable-langs zh,en
+python3 scripts/verify_report.py paper 報告.docx --profile law --readable-langs zh,en
+python3 scripts/verify_report.py paper 報告.docx --profile social --readable-langs zh,en
+python3 scripts/verify_report.py citations 報告.docx
 python3 scripts/verify_report.py slides 簡報.pptx --minutes 20 --paper 報告.docx
 python3 scripts/verify_report.py drill 報告.docx --slides 簡報.pptx --minutes 20
 python3 -B scripts/lint_docs.py

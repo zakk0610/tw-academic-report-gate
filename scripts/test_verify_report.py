@@ -899,6 +899,143 @@ class VerifyReportTests(unittest.TestCase):
             self.assertEqual(c, 1, msg=out)
             self.assertIn("R5A", {f["rule_id"] for f in json.loads(out)["findings"] if f["severity"] == "BLOCK"})
 
+    def test_profiles_false_positive_fixes_and_citations_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+
+            # 1. Social-science empirical paper: topic sentence + colon heading + empirical prose + limitations in conclusion
+            social_md = (
+                "# 數位落差與青年政治參與\n\n"
+                "## 壹、緒論\n"
+                "本研究探討社群媒體使用頻率對台灣青年投票意願的影響。\n\n"
+                "## 貳、實證分析：網路動員與投票意願\n"
+                "社群媒體使用頻率未必等於實際投票行動。依 2024 年民調迴歸結果顯示，高頻使用者的政治效能感顯著提升，但投票率差異未達統計顯著水準。\n\n"
+                "既有研究對網路動員效果存有分歧，早期文獻採樂觀看法，近年調查則指出同溫層效應。本研究發現台灣青年族群呈現雙軌現象，與既有文獻相比更能解釋地方選舉的低投票率。\n\n"
+                "## 參、結論與討論\n"
+                "本研究證實社群動員主要影響議題關注而非直接轉化為投票行為。受限於樣本與研究時間，本研究未能納入長期追蹤資料，此為研究限制，未來研究可進一步補足縱貫調查。\n\n"
+                "## 參考文獻\n"
+                "王小明（2024）。〈數位政治參與研究〉，《政治學報》，第40期，頁1-30。https://example.org/pol2024\n"
+            )
+            p_soc = t / "social_paper.md"
+            p_soc.write_text(social_md, encoding="utf-8")
+
+            # Under --profile social: 0 BLOCKs (R6A exempt, R1A/R8D non-blocking, empirical analysis recognized)
+            c_s, out_s, err_s = run_cli("paper", str(p_soc), "--profile", "social", "--json")
+            self.assertEqual(c_s, 0, msg=f"Social profile should PASS with 0 BLOCKs: {out_s}\n{err_s}")
+            data_s = json.loads(out_s)
+            self.assertEqual(data_s["stats"]["profile"], "social")
+            self.assertEqual([f for f in data_s["findings"] if f["severity"] == "BLOCK"], [])
+            self.assertNotIn("R6A", {f["rule_id"] for f in data_s["findings"]})
+            self.assertIn("R8D", {f["rule_id"] for f in data_s["findings"] if f["severity"] == "WARN"})
+            self.assertGreaterEqual(data_s["stats"]["analysis_paragraphs"], 1)
+
+            # Same file under default law profile still enforces R6A & R8D BLOCKs
+            c_l, out_l, _ = run_cli("paper", str(p_soc), "--profile", "law", "--json")
+            self.assertEqual(c_l, 1, msg=out_l)
+            law_blocks = {f["rule_id"] for f in json.loads(out_l)["findings"] if f["severity"] == "BLOCK"}
+            self.assertIn("R6A", law_blocks)
+            self.assertIn("R8D", law_blocks)
+
+            # 2. Law mode false-positive fixes:
+            # (a) R1A with explicit legal reasoning in same paragraph -> WARN, not BLOCK
+            # (b) R4A same-case procedural history across 4 instances -> WARN, not BLOCK
+            # (c) Case-study colon heading "案例一：..." -> exempt from R8D BLOCK
+            law_edge = (
+                "## 壹、緒論\n"
+                "本文檢討演算法派單之勞動從屬性認定標準。\n\n"
+                "## 貳、案例一：平台外送員歷審裁判評析\n"
+                "演算法派單未必構成僱傭關係。理由在於依勞動基準法第2條第6款規定，仍須綜合檢視人格、經濟與組織從屬性，法院認為單純時間彈性尚難逕予認定。\n\n"
+                "本案歷審經過如下：一審臺灣臺北地方法院109年度勞訴字第10號判決駁回原告之訴，二審臺灣高等法院110年度勞上字第20號判決維持原判，三審最高法院111年度台上字第30號裁定發回更審，更一審臺灣高等法院112年度勞上更一字第4號判決始改認成立僱傭關係。\n\n"
+                "本文認為，更一審判決正確回歸演算法停權懲戒對勞務自主權之實質拘束，較一審形式認定更具說服力。\n\n"
+                "## 參、結論\n"
+                "司法實務審查平台從屬性應聚焦演算法懲戒與定價控制，以落實勞動基準法第2條保護意旨。\n"
+            )
+            p_law = t / "law_edge.md"
+            p_law.write_text(law_edge, encoding="utf-8")
+            c_le, out_le, err_le = run_cli("paper", str(p_law), "--profile", "law", "--json")
+            self.assertEqual(c_le, 0, msg=f"Law false-positive edge cases must not BLOCK: {out_le}\n{err_le}")
+            le_findings = json.loads(out_le)["findings"]
+            self.assertEqual([f for f in le_findings if f["severity"] == "BLOCK"], [])
+            le_warns = {f["rule_id"] for f in le_findings if f["severity"] == "WARN"}
+            self.assertIn("R1A", le_warns)
+            self.assertIn("R4A", le_warns)
+
+            # (d) R7A footnote secondary citation for German law in .docx -> WARN, not BLOCK
+            p_fn_r7 = t / "footnote_r7.docx"
+            ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            with zipfile.ZipFile(p_fn_r7, "w") as zf:
+                zf.writestr(
+                    "word/styles.xml",
+                    f'<w:styles xmlns:w="{ns}"><w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/></w:style></w:styles>',
+                )
+                zf.writestr(
+                    "word/document.xml",
+                    f'<w:document xmlns:w="{ns}"><w:body>'
+                    '<w:p><w:pPr><w:pStyle w:val="1"/></w:pPr><w:r><w:t>壹、實務與學說檢討</w:t></w:r></w:p>'
+                    '<w:p><w:r><w:t>我國刑法客觀歸責理論源自德國法之危險實現概念，本文認為實務引用時仍應回到我國刑法第15條構成要件檢驗。</w:t></w:r></w:p>'
+                    "</w:body></w:document>",
+                )
+                zf.writestr(
+                    "word/footnotes.xml",
+                    f'<w:footnotes xmlns:w="{ns}"><w:footnote w:id="1">'
+                    '<w:p><w:r><w:t>德國法此項見解轉引自林鈺雄著，《新刑法總則》，2023年，頁180。</w:t></w:r></w:p>'
+                    "</w:footnote></w:footnotes>",
+                )
+            c_fn, out_fn, err_fn = run_cli("paper", str(p_fn_r7), "--readable-langs", "zh,en", "--json")
+            self.assertEqual(c_fn, 0, msg=f"Footnote secondary attribution should WARN R7A, not BLOCK: {out_fn}\n{err_fn}")
+            fn_warns = {f["rule_id"] for f in json.loads(out_fn)["findings"] if f["severity"] == "WARN"}
+            self.assertIn("R7A", fn_warns)
+
+            # (e) Slides: verbatim quoted statute in 「...」 exempt from R5B + '未來展望與改革建議' recognized as conclusion
+            paper_for_slide = t / "statute_paper.md"
+            paper_for_slide.write_text(
+                "## 壹、法條分析\n"
+                "依民法第184條第1項前段規定：「因故意或過失，不法侵害他人之權利者，負損害賠償責任。故意以背於善良風俗之方法，加損害於他人者亦同。」"
+                "本文認為演算法損害亦應檢視主觀歸責要件。\n",
+                encoding="utf-8",
+            )
+            slide_quote = t / "quote_slide.md"
+            slide_quote.write_text(
+                "# 侵權責任要件評析\n- 課程報告｜15 分鐘\n<!-- notes: 開場。 -->\n\n---\n\n"
+                "## 研究架構與大綱\n- 1. 爭點\n- 2. 條文分析\n- 3. 展望\n<!-- notes: 介紹架構。 -->\n\n---\n\n"
+                "## 核心條文分析\n"
+                "- 民法第184條第1項前段：「因故意或過失，不法侵害他人之權利者，負損害賠償責任。故意以背於善良風俗之方法，加損害於他人者亦同。」\n"
+                "- 爭點：AI 自主決策如何認定過失\n"
+                "<!-- notes: 投影核心條文原文並口頭說明爭點。 -->\n\n---\n\n"
+                "## 實務審查標準\n- 預見可能性與結果避免義務\n- 舉證責任分配\n<!-- notes: 說明審查標準。 -->\n\n---\n\n"
+                "## 未來展望與改革建議\n- 增訂高風險系統無過失責任\n- 建立事故紀錄保存義務\n<!-- notes: 收束展望與具體建議。 -->\n",
+                encoding="utf-8",
+            )
+            c_sq, out_sq, err_sq = run_cli(
+                "slides", str(slide_quote), "--minutes", "15", "--paper", str(paper_for_slide), "--json"
+            )
+            self.assertEqual(c_sq, 0, msg=f"Quoted statute and '未來展望與改革建議' slide must PASS: {out_sq}\n{err_sq}")
+            sq_data = json.loads(out_sq)
+            self.assertEqual(sq_data["stats"]["conclusion_slides"], 1, msg=sq_data["stats"])
+            self.assertNotIn("R5B", {f["rule_id"] for f in sq_data["findings"]})
+
+            # 3. `citations` subcommand extracts authorities, statutes, bib entries, URLs & foreign jurisdictions
+            c_cit, out_cit, err_cit = run_cli("citations", str(p_law), "--json")
+            self.assertEqual(c_cit, 0, msg=f"citations subcommand failed: {err_cit}")
+            cit_data = json.loads(out_cit)
+            self.assertEqual(cit_data["mode"], "citations")
+            self.assertGreaterEqual(len(cit_data["authorities"]), 4, msg=cit_data)
+            statute_names = [s["statute"] for s in cit_data["statutes"]]
+            self.assertTrue(any("勞動基準法第2條" in s for s in statute_names), msg=statute_names)
+
+            c_cit2, out_cit2, err_cit2 = run_cli("citations", str(p_soc), "--json")
+            self.assertEqual(c_cit2, 0, msg=err_cit2)
+            cit2 = json.loads(out_cit2)
+            self.assertEqual(len(cit2["urls"]), 1, msg=cit2)
+            self.assertFalse(cit2["urls"][0]["has_access_date"])
+            self.assertGreaterEqual(len(cit2["bibliography"]), 1, msg=cit2)
+
+            # Text output of citations renders cleanly
+            c_cit_txt, out_cit_txt, err_cit_txt = run_cli("citations", str(p_fn_r7))
+            self.assertEqual(c_cit_txt, 0, msg=err_cit_txt)
+            self.assertIn("TW Academic Report Gate (citations)", out_cit_txt)
+            self.assertIn("刑法第15條", out_cit_txt)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
