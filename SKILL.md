@@ -62,6 +62,7 @@ python3 scripts/verify_report.py paper <報告路徑> --profile law --readable-l
 python3 scripts/verify_report.py paper <報告路徑> --profile social --readable-langs zh,en
 ```
 - 具備德文／日文等原文查核能力時，傳入 `--readable-langs zh,en,de`（或 `ja`/`fr`/`ko`）。
+- **PDF 讀取失敗時不得放棄**：若腳本回報缺少 PDF 工具，先自行擷取 PDF 全文（保留標題與段落換行，刪除頁首頁尾與頁碼）存成同名 `.txt` 再執行；若回報為掃描影像檔，請使用者改傳 `.docx`。PDF 的註腳會混入內文，需精準檢查註腳時建議改傳 `.docx`。
 - 需機器讀取加 `--json`；需將 `WARN` 一併擋下加 `--strict`；特定課程豁免個別規則加 `--ignore R8A`。
 - 依「兩輪確認制」修正所有 `BLOCK`，**重跑直到 `Status : PASS`（exit code `0`）**。
 

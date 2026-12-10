@@ -478,7 +478,7 @@ PDF_PARA_END_RE = re.compile(r"[。！？；」』）)：:!?.]$")
 
 
 def extract_pdf_text(path: Path) -> str:
-    """Extract text from a PDF via poppler `pdftotext`, falling back to optional `pypdf`."""
+    """Extract text from a PDF via poppler `pdftotext`, falling back to optional pypdf / PyPDF2 / pdfplumber."""
     import shutil
     import subprocess
 
@@ -492,16 +492,25 @@ def extract_pdf_text(path: Path) -> str:
         if proc.returncode != 0:
             raise ValueError(f"pdftotext failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
         return proc.stdout.decode("utf-8", "replace")
+    import importlib
+
+    for mod_name in ("pypdf", "PyPDF2"):
+        try:
+            mod = importlib.import_module(mod_name)
+        except ImportError:
+            continue
+        reader = mod.PdfReader(str(path))
+        return "\f".join((page.extract_text() or "") for page in reader.pages)
     try:
-        from pypdf import PdfReader  # type: ignore
+        pdfplumber = importlib.import_module("pdfplumber")
     except ImportError as exc:
         raise ValueError(
-            "PDF 需要 pdftotext（poppler-utils）或 pypdf 才能讀取。"
+            "PDF 需要 pdftotext（poppler-utils）、pypdf、PyPDF2 或 pdfplumber 其中之一才能讀取。"
             "安裝：apt install poppler-utils／brew install poppler／pip install pypdf；"
-            "或先在 Word 另存為 .docx 再檢查。"
+            "AI 聊天室環境請先自行把 PDF 文字轉存為 .txt 再檢查，或在 Word 另存為 .docx。"
         ) from exc
-    reader = PdfReader(str(path))
-    return "\f".join((page.extract_text() or "") for page in reader.pages)
+    with pdfplumber.open(str(path)) as pdf:
+        return "\f".join((page.extract_text() or "") for page in pdf.pages)
 
 
 def reflow_pdf_text(text: str) -> str:

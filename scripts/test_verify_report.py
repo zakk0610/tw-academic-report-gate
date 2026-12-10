@@ -1208,19 +1208,41 @@ class PdfInputTests(unittest.TestCase):
 
     def test_extract_without_tools_gives_install_hint(self) -> None:
         from unittest import mock
-        import builtins
 
-        real_import = builtins.__import__
+        def no_mod(name, *a, **k):
+            raise ImportError(name)
 
-        def fake_import(name, *a, **k):
-            if name == "pypdf":
-                raise ImportError
-            return real_import(name, *a, **k)
-
-        with mock.patch("shutil.which", return_value=None), mock.patch("builtins.__import__", fake_import):
+        with mock.patch("shutil.which", return_value=None), mock.patch("importlib.import_module", no_mod):
             with self.assertRaises(ValueError) as cm:
                 self.vr.extract_pdf_text(Path("x.pdf"))
         self.assertIn("poppler", str(cm.exception))
+        self.assertIn(".txt", str(cm.exception))
+
+    def test_extract_falls_back_to_pypdf2_then_pdfplumber(self) -> None:
+        from unittest import mock
+        import types
+
+        page = mock.Mock()
+        page.extract_text.return_value = "頁"
+        legacy = types.ModuleType("PyPDF2")
+        legacy.PdfReader = lambda _p: mock.Mock(pages=[page])
+        plumber = types.ModuleType("pdfplumber")
+        ctx = mock.MagicMock()
+        ctx.__enter__.return_value = mock.Mock(pages=[page, page])
+        plumber.open = lambda _p: ctx
+
+        def only(avail):
+            def imp(name, *a, **k):
+                if name in avail:
+                    return avail[name]
+                raise ImportError(name)
+            return imp
+
+        with mock.patch("shutil.which", return_value=None):
+            with mock.patch("importlib.import_module", only({"PyPDF2": legacy})):
+                self.assertEqual(self.vr.extract_pdf_text(Path("x.pdf")), "頁")
+            with mock.patch("importlib.import_module", only({"pdfplumber": plumber})):
+                self.assertEqual(self.vr.extract_pdf_text(Path("x.pdf")), "頁\f頁")
 
     def test_extract_pdftotext_and_pypdf_paths(self) -> None:
         from unittest import mock
