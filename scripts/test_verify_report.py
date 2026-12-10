@@ -1166,5 +1166,87 @@ class VerifyReportTests(unittest.TestCase):
             self.assertIn("產業創新條例第10條", statutes, msg=statutes)
 
 
+class PdfInputTests(unittest.TestCase):
+    def setUp(self) -> None:
+        sys.path.insert(0, str(SCRIPT_PATH.parent))
+        import verify_report as vr
+
+        self.vr = vr
+
+    def test_reflow_joins_wrapped_lines_and_drops_page_numbers(self) -> None:
+        raw = (
+            "壹、緒論\n"
+            "本文探討個人資料保護法第二十條之目的外利用，並檢討行政機關\n"
+            "之合理利用範圍與比例原則審查標準。\n"
+            "\n"
+            "- 3 -\n"
+            "\f貳、本文\n"
+            "● 第一點說明。\n"
+            "第 2 頁\n"
+        )
+        out = self.vr.reflow_pdf_text(raw)
+        self.assertIn("本文探討個人資料保護法第二十條之目的外利用，並檢討行政機關之合理利用範圍", out)
+        self.assertNotIn("- 3 -", out)
+        self.assertNotIn("第 2 頁", out)
+        self.assertIn("- 第一點說明。", out)
+        doc = self.vr.load_paper_text(out)
+        self.assertEqual([h.title for h in doc.headings], ["壹、緒論", "貳、本文"])
+
+    def test_load_paper_pdf_routes_and_rejects_scanned(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            pdf = Path(td) / "r.pdf"
+            pdf.write_bytes(b"%PDF-1.4")
+            body = "壹、緒論\n" + "本研究分析刑法第三百二十條竊盜罪之構成要件與實務見解。\n" * 5
+            with mock.patch.object(self.vr, "extract_pdf_text", return_value=body):
+                doc = self.vr.load_paper(pdf)
+            self.assertTrue(doc.paragraphs)
+            with mock.patch.object(self.vr, "extract_pdf_text", return_value="\f\f"):
+                with self.assertRaises(ValueError):
+                    self.vr.load_paper(pdf)
+
+    def test_extract_without_tools_gives_install_hint(self) -> None:
+        from unittest import mock
+        import builtins
+
+        real_import = builtins.__import__
+
+        def fake_import(name, *a, **k):
+            if name == "pypdf":
+                raise ImportError
+            return real_import(name, *a, **k)
+
+        with mock.patch("shutil.which", return_value=None), mock.patch("builtins.__import__", fake_import):
+            with self.assertRaises(ValueError) as cm:
+                self.vr.extract_pdf_text(Path("x.pdf"))
+        self.assertIn("poppler", str(cm.exception))
+
+    def test_extract_pdftotext_and_pypdf_paths(self) -> None:
+        from unittest import mock
+        import types
+
+        ok = mock.Mock(returncode=0, stdout="報告 English text".encode(), stderr=b"")
+        bad = mock.Mock(returncode=1, stdout=b"", stderr=b"boom")
+        with mock.patch("shutil.which", return_value="/usr/bin/pdftotext"):
+            with mock.patch("subprocess.run", return_value=ok):
+                self.assertEqual(self.vr.extract_pdf_text(Path("x.pdf")), "報告 English text")
+            with mock.patch("subprocess.run", return_value=bad):
+                with self.assertRaises(ValueError):
+                    self.vr.extract_pdf_text(Path("x.pdf"))
+        page = mock.Mock()
+        page.extract_text.return_value = "第一頁"
+        fake = types.ModuleType("pypdf")
+        fake.PdfReader = lambda _p: mock.Mock(pages=[page, page])
+        with mock.patch("shutil.which", return_value=None), mock.patch.dict(sys.modules, {"pypdf": fake}):
+            self.assertEqual(self.vr.extract_pdf_text(Path("x.pdf")), "第一頁\f第一頁")
+
+    def test_reflow_joins_latin_with_space_and_rejects_unknown_suffix(self) -> None:
+        out = self.vr.reflow_pdf_text("GDPR Article\n17 applies here and continues on line two.")
+        self.assertIn("GDPR Article 17", out)
+        with self.assertRaises(ValueError):
+            self.vr.load_paper(Path("x.rtf"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

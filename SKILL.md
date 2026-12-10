@@ -22,7 +22,7 @@ description: 台灣法律／社會科學報告與口頭簡報的自檢、書目�
 
 ## 模式切換（依使用者意圖進入對應模式）
 
-- **模式 A｜學生報告與簡報自檢（預設）**：檢查、修訂報告（`.md`/`.txt`/`.docx`）或簡報（`.pptx`/`.md`/`.txt`）→ 執行下方「模式 A」流程。
+- **模式 A｜學生報告與簡報自檢（預設）**：檢查、修訂報告（`.md`/`.txt`/`.docx`/`.pdf`）或簡報（`.pptx`/`.md`/`.txt`）→ 執行下方「模式 A」流程。
 - **模式 B｜教授／助教初篩與約談出題（唯讀）**：使用者說「我是老師／助教」「幫我初篩學生報告」「出約談追問題」→ 執行下方「模式 B」流程。
 - **模式 C｜教授口試模擬演練**：使用者說「教授口試模擬演練」「口試模擬模式」「模擬口試」「口試演練」「出題考我」「練習回答教授提問」→ 立即跳至下方「模式 C」並讀取 [references/oral-defense-drill.md](references/oral-defense-drill.md)。
 
@@ -53,7 +53,7 @@ description: 台灣法律／社會科學報告與口頭簡報的自檢、書目�
 python3 scripts/verify_report.py doctor
 ```
 
-### 步驟 1｜報告驗證（`.md` / `.txt` / `.docx`，支援 Word 樣式標題、同頁註與 Big5/UTF-8）
+### 步驟 1｜報告驗證（`.md` / `.txt` / `.docx` / `.pdf`，支援 Word 樣式標題、同頁註與 Big5/UTF-8）
 ```bash
 # 法學報告／判決評析（預設）
 python3 scripts/verify_report.py paper <報告路徑> --profile law --readable-langs zh,en
@@ -103,7 +103,7 @@ python3 scripts/verify_report.py slides <簡報路徑> --minutes 20 --paper <報
    ```bash
    python3 scripts/verify_report.py drill <報告路徑> --slides <簡報路徑> --minutes 20
    ```
-   （僅有報告或僅有簡報時傳單檔即可，支援 `.docx`/`.pptx`/`.md`/`.txt`。）
+   （僅有報告或僅有簡報時傳單檔即可，支援 `.docx`/`.pdf`/`.pptx`/`.md`/`.txt`。）
 2. 讀取 [references/oral-defense-drill.md](references/oral-defense-drill.md) 並嚴格執行：**一次只問 1 題**（共 5 題）→ 等使用者作答 → 針對弱點**追問 1 輪** → 給出 3 行直白講評（含判定、最大破綻與 60 秒答題骨架）→ 5 題結束後產出「上台急救卡」。
 
 ---

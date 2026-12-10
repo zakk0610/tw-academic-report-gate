@@ -2,10 +2,12 @@
 
 台灣法律與社會科學報告、口頭簡報的 **AI 自檢、書目查核與口試演練工具**。支援「法學」與「社會科學」兩套檢查標準避免跨領域誤判；沒指定用途時，AI 會先用兩題快選確認你是學生自檢、教師初篩還是口試演練（學生修訂會先列清單，使用者同意才會做任何修改）。支援 ChatGPT、Claude、Gemini 等主流 AI 聊天室。
 
+> **設計理念：不猜「像不像 AI」，只檢查「經不經得起查證與追問」。** 用 AI 輔助寫作本身不是問題，真正傷害成績與名聲的是署名交出未經查證的內容（錯誤法條、不存在的判決或文獻）、口試答不出自己寫的論點，或違反課程的 AI 揭露規定。實測 100 篇學生報告發現，84% 單憑文體無法分辨人機（見[實證研究](docs/student-law-100-ai-study.md)），所以本工具把重點放在**查證清單（citations）**與**口試演練（drill）**，不輸出 AI 機率百分比。
+
 ## 快速使用（AI 聊天視窗）
 
 1. 點本頁右上角綠色 **`Code`** → **`Download ZIP`** 下載。
-2. 打開 ChatGPT、Claude 或 Gemini，上傳 `.zip` 與你的報告或簡報（支援 Word `.docx`、簡報 `.pptx`，以及 `.md`／`.txt`）。
+2. 打開 ChatGPT、Claude 或 Gemini，上傳 `.zip` 與你的報告或簡報（支援 Word `.docx`、`.pdf`、簡報 `.pptx`，以及 `.md`／`.txt`）。
    - *註：若介面不能直接傳 `.zip`（如部分 Gemini 介面），請先解壓縮，改傳 [`SKILL.md`](SKILL.md)、[`scripts/verify_report.py`](scripts/verify_report.py)、`references/` 資料夾內的檔案，以及你的報告或簡報。*
 3. 看你的需求挑一段貼上送出（若只想直接上傳檔案，也可以只說「請照 SKILL.md 開始」，AI 會先問一次模式與領域）：
    - *若會德文／日文、改走社科標準，或報告時間不是 20 分鐘，貼上後改掉【】內的字即可。*
@@ -51,6 +53,7 @@
 ## 實證設計依據
 
 - [100 篇台灣學生法學報告 AI 鑑識與可判斷性實證研究](docs/student-law-100-ai-study.md)：以 50 篇 ChatGPT 問世前純人類學生法學報告對照 50 篇 2025–2026 AI 時代報告（共 958,411 字、去識別化），實測哪些數位痕跡可客觀確證 AI 參與、為何 84% 報告單憑文體無法區分人機，以及本工具堅持「只做品質閘門與口試出題、不輸出 AI 機率百分比」的實證理由。
+- [開發歷程報告](docs/development-report.md)：設計原則、版本演進、品質把關方法（文件自檢、規則與改動行覆蓋率、CI）與踩過的坑。
 
 ---
 
@@ -84,7 +87,7 @@ python3 -B scripts/check_coverage.py
 ```
 
 - 選配台灣法源查證 MCP（非必要）：[lawchat-oss/mcp-taiwan-legal-db](https://github.com/lawchat-oss/mcp-taiwan-legal-db)（MIT）
-- 檔案結構：`SKILL.md`、`scripts/verify_report.py`、`scripts/lint_docs.py`、`scripts/test_verify_report.py`、`scripts/check_coverage.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`、`docs/student-law-100-ai-study.md`
+- 檔案結構：`SKILL.md`、`scripts/verify_report.py`、`scripts/lint_docs.py`、`scripts/test_verify_report.py`、`scripts/check_coverage.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`、`docs/student-law-100-ai-study.md`、`docs/development-report.md`
 
 </details>
 

@@ -5,7 +5,7 @@ Zero external dependencies (Python 3.9+ stdlib only). Works across Antigravity,
 Claude Code / Claude.ai Code Execution, ChatGPT / Codex, Gemini, and local machines.
 
 Subcommands:
-  paper      Audit a report (.md, .txt, .docx) against rules R1-R4, R6-R9 (--profile law|social).
+  paper      Audit a report (.md, .txt, .docx, .pdf) against rules R1-R4, R6-R9 (--profile law|social).
   slides     Audit an oral presentation deck (.pptx, .md, .txt) against rule R5.
   citations  Extract a read-only verification inventory of authorities, statutes, bibliography, URLs & foreign law.
   drill      Extract real exam targets from a report and/or slides for Q&A rehearsal.
@@ -208,12 +208,16 @@ def infer_tw_heading_level(line: str) -> int | None:
 
 
 # ---------------------------------------------------------------------------
-# Paper loaders (.md, .txt, .docx)
+# Paper loaders (.md, .txt, .docx, .pdf)
 # ---------------------------------------------------------------------------
 
 
 def load_paper_markdown(path: Path) -> PaperDoc:
-    raw_lines = read_text_auto(path).splitlines()
+    return load_paper_text(read_text_auto(path))
+
+
+def load_paper_text(text: str) -> PaperDoc:
+    raw_lines = text.splitlines()
     paragraphs: list[Paragraph] = []
     headings: list[Heading] = []
     footnotes: list[str] = []
@@ -468,13 +472,98 @@ def load_paper_docx(path: Path) -> PaperDoc:
     return PaperDoc(paragraphs=paragraphs, headings=headings, doc_title=doc_title, footnotes=footnotes)
 
 
+PDF_PAGE_NUM_RE = re.compile(r"^(?:[-–—]?\s*\d{1,4}\s*[-–—]?|第\s*\d+\s*頁(?:\s*[/，,]?\s*共\s*\d+\s*頁)?|\d+\s*/\s*\d+|Page\s+\d+(?:\s+of\s+\d+)?)$", re.IGNORECASE)
+PDF_BULLET_RE = re.compile(r"^[●•▪■◆◇○◎▶►]\s*")
+PDF_PARA_END_RE = re.compile(r"[。！？；」』）)：:!?.]$")
+
+
+def extract_pdf_text(path: Path) -> str:
+    """Extract text from a PDF via poppler `pdftotext`, falling back to optional `pypdf`."""
+    import shutil
+    import subprocess
+
+    exe = shutil.which("pdftotext")
+    if exe:
+        proc = subprocess.run(
+            [exe, "-enc", "UTF-8", str(path), "-"],
+            capture_output=True,
+            timeout=120,
+        )
+        if proc.returncode != 0:
+            raise ValueError(f"pdftotext failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
+        return proc.stdout.decode("utf-8", "replace")
+    try:
+        from pypdf import PdfReader  # type: ignore
+    except ImportError as exc:
+        raise ValueError(
+            "PDF 需要 pdftotext（poppler-utils）或 pypdf 才能讀取。"
+            "安裝：apt install poppler-utils／brew install poppler／pip install pypdf；"
+            "或先在 Word 另存為 .docx 再檢查。"
+        ) from exc
+    reader = PdfReader(str(path))
+    return "\f".join((page.extract_text() or "") for page in reader.pages)
+
+
+def reflow_pdf_text(text: str) -> str:
+    """Rejoin PDF hard-wrapped lines into blank-line separated paragraphs."""
+    lines: list[str] = []
+    for page in text.split("\f"):
+        for raw in page.splitlines():
+            s = raw.replace("\u00a0", " ").strip()
+            if s and PDF_PAGE_NUM_RE.match(s):
+                continue
+            lines.append(s)
+        lines.append("")
+    widths = sorted(len(x) for x in lines if len(x) >= 8)
+    full_width = widths[int(len(widths) * 0.75)] if widths else 40
+
+    out: list[str] = []
+    buf: list[str] = []
+
+    def flush() -> None:
+        if buf:
+            out.extend(["".join(buf), ""])
+        buf.clear()
+
+    for s in lines:
+        if not s:
+            # PDF blank lines often appear mid-paragraph; only break after sentence end
+            if buf and PDF_PARA_END_RE.search(buf[-1]):
+                flush()
+            continue
+        if PDF_BULLET_RE.match(s):
+            flush()
+            buf.append("- " + PDF_BULLET_RE.sub("", s))
+            continue
+        if len(s) <= 50 and infer_tw_heading_level(s) is not None:
+            flush()
+            out.extend([s, ""])
+            continue
+        if buf and buf[-1][-1].isascii() and buf[-1][-1].isalnum() and s[0].isascii() and s[0].isalnum():
+            buf.append(" ")
+        buf.append(s)
+        if PDF_PARA_END_RE.search(s) and len(s) < full_width * 0.85:
+            flush()
+    flush()
+    return "\n".join(out)
+
+
+def load_paper_pdf(path: Path) -> PaperDoc:
+    text = extract_pdf_text(path)
+    if count_cjk_and_words(text) < 50:
+        raise ValueError("PDF 幾乎沒有可擷取文字（可能是掃描影像檔），請改用原始 .docx 或先做 OCR。")
+    return load_paper_text(reflow_pdf_text(text))
+
+
 def load_paper(path: Path) -> PaperDoc:
     suffix = path.suffix.lower()
     if suffix == ".docx":
         return load_paper_docx(path)
+    if suffix == ".pdf":
+        return load_paper_pdf(path)
     if suffix in {".md", ".markdown", ".txt"}:
         return load_paper_markdown(path)
-    raise ValueError(f"Unsupported paper format: {suffix} (use .md, .txt, or .docx)")
+    raise ValueError(f"Unsupported paper format: {suffix} (use .md, .txt, .docx, or .pdf)")
 
 
 # ---------------------------------------------------------------------------
@@ -2576,7 +2665,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_paper = sub.add_parser("paper", help="Audit a report (.md, .txt, .docx)")
+    p_paper = sub.add_parser("paper", help="Audit a report (.md, .txt, .docx, .pdf)")
     p_paper.add_argument("file", type=Path, help="Path to report file")
     p_paper.add_argument(
         "--profile",
@@ -2605,13 +2694,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "citations",
         help="Extract a read-only verification inventory of authorities, statutes, bibliography & URLs",
     )
-    p_cit.add_argument("file", type=Path, help="Path to report file (.docx, .md, .txt)")
+    p_cit.add_argument("file", type=Path, help="Path to report file (.docx, .pdf, .md, .txt)")
     p_cit.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_drill = sub.add_parser("drill", help="Extract real exam targets from a report and/or slides for oral defense Q&A rehearsal")
-    p_drill.add_argument("file", type=Path, help="Primary file: report (.docx/.md/.txt) or slides (.pptx/.md/.txt)")
+    p_drill.add_argument("file", type=Path, help="Primary file: report (.docx/.pdf/.md/.txt) or slides (.pptx/.md/.txt)")
     p_drill.add_argument("--slides", type=Path, default=None, help="Optional slide deck (.pptx/.md/.txt) when primary file is a report")
-    p_drill.add_argument("--paper", type=Path, default=None, help="Optional report (.docx/.md/.txt) when primary file is a slide deck")
+    p_drill.add_argument("--paper", type=Path, default=None, help="Optional report (.docx/.pdf/.md/.txt) when primary file is a slide deck")
     p_drill.add_argument("--minutes", type=int, default=20, help="Target presentation time in minutes (default: 20)")
     p_drill.add_argument("--json", action="store_true", help="Emit JSON output")
 
