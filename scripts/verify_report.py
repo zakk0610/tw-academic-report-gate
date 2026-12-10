@@ -841,6 +841,9 @@ R2_CONCRETE_SCOPE_RE = re.compile(
     r"(第\s*\d+\s*條|\d{2,3}\s*年度?.{1,8}字第\s*\d+\s*號|釋字第\s*\d+\s*號|\d{4}\s*年|修法|"
     r"因.{2,24}(?:故|致|而)|係因|僅及於|限於.{2,16}(?:要件|情形|類型)|射程)"
 )
+R2_SUBSTANTIVE_PIVOT_RE = re.compile(
+    r"[，,；;]\s*(?:但|惟|而係|而是|然而|因此|故|所以|本文試|本文擬|本研究|其根源在於|並(?:借鏡|提出|指出|主張|建議))"
+)
 
 # R3: Vague comparative / ungrounded differences
 R3_VAGUE_COMPARE_RE = re.compile(
@@ -849,7 +852,8 @@ R3_VAGUE_COMPARE_RE = re.compile(
     r"運作方式|法制環境|國情|法制結構|規範方向|核心理念)"
     r"(?:有所不同|不同|存在差異|截然不同|各有側重|有所區別|大相逕庭|不盡相同|有所差異)|"
     r"基於(?:國情|背景|制度|文化|歷史|法制)(?:的)?(?:不同|差異)|"
-    r"(?:各有|各具)(?:其)?(?:優缺點|利弊|特色|側重|考量|千秋)|有利有弊)"
+    r"(?:兩國|雙方|各國|兩者|二者|學說|實務|甲說|乙說|各說|制度|模式|立法|政策)[^。！？]{0,8}(?:各有|各具)(?:其)?(?:優缺點|利弊|特色|側重|考量|千秋)|"
+    r"(?:各有|各具)(?:其)?(?:優缺點|利弊|千秋)|有利有弊)"
 )
 R3_VAGUE_DEGREE_RE = re.compile(
     r"((?:存在|具有|產生|造成|帶來)一定(?:程度)?(?:的|之)?(?:差異|影響|效果|衝擊|關聯|風險|限制)|"
@@ -888,7 +892,8 @@ R4_ANALYSIS_RE = re.compile(
     r"忽略(?:了)?|混淆(?:了)?|過度擴張|失之過寬|失之過嚴|架空|背離|"
     r"違反.{1,12}原則|欠缺(?:說理|明確標準|正當性)|"
     r"細繹(?:該|本|上開)?(?:判決|理由|見解)|深入檢視|反面推論|"
-    r"若採此(?:說|見解)|恐(?:將)?導致|將衍生|相較於(?:此|前說|實務)|評析)"
+    r"若採此(?:說|見解)|恐(?:將)?導致|將衍生|相較於(?:此|前說|實務)|評析|"
+    r"建議(?:主管機關|修法|政府|採行|增訂|修正)|爰建議|宜(?:修法|檢討|明定|評估)|癥結在於|核心問題在於|顯見|不難發現)"
 )
 R4_SOCIAL_ANALYSIS_RE = re.compile(
     r"(實證(?:結果|發現|分析|顯示)|迴歸(?:結果|分析|模型)|統計(?:上)?(?:顯著|顯示)|"
@@ -997,8 +1002,10 @@ R8_BUZZWORD_RE = re.compile(r"(框架|至關重要|不可或缺)")
 R8_FIRSTLY_RE = re.compile(r"首先")
 R8_HEADING_COLON_RE = re.compile(r"(：|(?<!\d)(?<!https)(?<!http):(?!\d)(?!//))")
 R8_CASE_COLON_EXEMPT_RE = re.compile(
-    r"^(?:[壹貳參肆伍陸柒捌玖拾一二三四五六七八九十]+[、．.\s]+|（[一二三四五六七八九十\d]+）\s*|\d+[.、．]\s*)?"
-    r"(?:案例|實例|個案|附論|補論|評釋對象)[一二三四五六七八九十\d]*\s*[：:]"
+    r"(?:^(?:[壹貳參肆伍陸柒捌玖拾一二三四五六七八九十]+[、．.\s]+|（[一二三四五六七八九十\d]+）\s*|\d+[.、．]\s*)?"
+    r"(?:案例|實例|個案|附論|補論|評釋對象|題目|主旨|案由|日期|作者|撰稿人|組室|編號|類別)[一二三四五六七八九十\d]*\s*[：:]|"
+    r"^第\s*[0-9一二三四五六七八九十百千]+(?:條之\s*[0-9一二三四五六七八九十]+|-\d+)?\s*條\s*[：:]|"
+    r"[：:]\s*$)"
 )
 R8_TITLE_CLICHE_RE = re.compile(r"(?:之研究|以.{2,18}為中心之探討)\s*$")
 
@@ -1012,6 +1019,9 @@ R9_ACADEMIC_CITE_CUE_RE = re.compile(
 R9_HISTORICAL_DOC_RE = re.compile(
     r"(權利法案|憲法|人權宣言|大憲章|大革命|條約|法典|民法典|刑法典|勅令|律令|憲章|朝代|時期|世紀|獨立宣言|和約)"
 )
+R9_FUTURE_POLICY_RE = re.compile(
+    r"(?:20\d\d\s*[-–—~至到]\s*20\d\d|預計|目標|計畫|規劃|願景|淨零|減碳|達成|達\s*\d+|施行|展望|前景|政策目標|調適計畫|年前|之前完成)"
+)
 R9_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 R9_ACCESS_DATE_RE = re.compile(r"(瀏覽|檢索|最後瀏覽|查詢日期|accessed|visited)", re.IGNORECASE)
 R9_PAGE_RE = re.compile(r"(頁|p\.\s*\d|pp\.\s*\d|\d+\s*[-–—]\s*\d+)")
@@ -1021,24 +1031,27 @@ STATUTE_KNOWN_CODES_RE = re.compile(
     r"勞動基準法|公司法|證券交易法|銀行法|著作權法|專利法|商標法|個人資料保護法|消費者保護法|"
     r"公平交易法|憲法訴訟法|司法院大法官審理案件法|國家賠償法|社會秩序維護法|政府資訊公開法|"
     r"人工智慧基本法|公職人員選舉罷免法|毒品危害防制條例|洗錢防制法|詐欺犯罪危害防制條例|"
-    r"性別平等工作法|智慧財產案件審理法|智慧財產及商業法院組織法|稅捐稽徵法|所得稅法|醫療法|藥事法)"
+    r"性別平等工作法|智慧財產案件審理法|智慧財產及商業法院組織法|稅捐稽徵法|所得稅法|醫療法|藥事法|"
+    r"食品安全衛生管理法|食安法|醫材法|氣候變遷因應法|菸害防制法|長期照顧服務法|證券交易稅條例)"
     r"第[0-9一二三四五六七八九十百千]+(?:條之[0-9一二三四五六七八九十]+|-\d+)?條"
     r"(?:第[0-9一二三四五六七八九十]+項)?"
     r"(?:第[0-9一二三四五六七八九十]+款)?"
 )
 STATUTE_TW_RE = re.compile(
-    r"[\u4e00-\u9fff]{1,16}(?:法|條例|通則|規則|辦法|細則|準則|規程)\s*"
+    r"[\u4e00-\u9fff]{1,18}(?:法|條例|通則|規則|辦法|細則|準則|規程)\s*"
     r"第\s*[0-9一二三四五六七八九十百千]+(?:條之\s*[0-9一二三四五六七八九十]+|-\d+)?\s*條"
     r"(?:\s*第\s*[0-9一二三四五六七八九十]+\s*項)?"
     r"(?:\s*第\s*[0-9一二三四五六七八九十]+\s*款)?"
 )
-STATUTE_LEFT_PREFIX_RE = re.compile(
-    r"^(?:大法官|法院|檢察官|學者|原告|被告|立法者|實務|本文|本研究)?"
-    r"(?:主要|重新|進一步|均|皆|亦|應|須|可|得|仍|並|乃|係|為|以|就|於|依(?:據|照)?|按|"
-    r"構成|增訂|修正|刪除|檢討|落實|違反|適用|參照|參見|準用|規定|涉及|討論|引用|根據|本於|"
-    r"檢視|審查|解釋|認為|指出|細繹|回歸|回到|現行|我國|台灣|臺灣|舊|新|該|本|與|及|或|之|對|在)+"
+STATUTE_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:依據|依照|構成|增訂|修正|刪除|檢討|落實|違反|適用|參照|參見|準用|規定|涉及|討論|引用|根據|本於|"
+    r"檢視|審查|解釋|認為|指出|細繹|回歸|回到|現行|我國|台灣|臺灣|建議|評估|擴大|空間|機制|程度|參與度|時俱進|請求|"
+    r"另|屬|且|除|僅|須|應|得|依|按|由|從|以|為|並|亦|對|在|就|於|的|了|著|是|係|乃|將|把|使|令|讓|向|若|如|惟|但|而|故|因|則|即|仍|均|皆|已|未|不|無|非|擬|欲|可|能|會|要)"
 )
-STATUTE_NAME_SUFFIX_RE = re.compile(r"^[\u4e00-\u9fff]{1,14}(?:法|條例|通則|規則|辦法|細則|準則|規程)第")
+STATUTE_ANAPHORIC_RE = re.compile(
+    r"(?:^(?:本|該|同|前|上開|系爭|相關|此|其|新|舊)?|(?:本|該|同|前|上開|系爭))(?:法|條例|通則|規則|辦法|細則|準則|規程)第"
+)
+STATUTE_NAME_SUFFIX_RE = re.compile(r"^[\u4e00-\u9fff]{2,16}(?:法|條例|通則|規則|辦法|細則|準則|規程)第")
 STATUTE_FOREIGN_RE = re.compile(
     r"(?:\b(?:BGB|StGB|GG|KWG|ZGB|OR|U\.S\.C\.)\s*§+\s*\d+[a-z]?|"
     r"\b(?:Employment Rights Act|GDPR|AI Act|PSD2)(?:\s*\d{4})?(?:,\s*(?:s\.|art\.|Art\.)\s*\d+(?:\(\d+\))?)?)"
@@ -1050,10 +1063,15 @@ def _clean_tw_statute(raw: str) -> str:
     m_known = STATUTE_KNOWN_CODES_RE.search(compact)
     if m_known:
         return m_known.group(0)
-    trimmed = STATUTE_LEFT_PREFIX_RE.sub("", compact)
-    if STATUTE_NAME_SUFFIX_RE.match(trimmed):
-        return trimmed
-    return compact
+    if STATUTE_ANAPHORIC_RE.search(compact):
+        return ""
+    for m in reversed(list(STATUTE_CLAUSE_SPLIT_RE.finditer(compact))):
+        candidate = compact[m.end() :]
+        if STATUTE_ANAPHORIC_RE.search(candidate):
+            return ""
+        if STATUTE_NAME_SUFFIX_RE.match(candidate):
+            return candidate
+    return compact if STATUTE_NAME_SUFFIX_RE.match(compact) else ""
 
 
 def _scan_foreign_jurisdictions(
@@ -1172,7 +1190,8 @@ def _audit_paper_paragraphs(
         # R2: Paragraph-ending boilerplate disclaimer / hedge
         if not p.is_bullet and len(sentences) >= 2:
             last_sent = sentences[-1]
-            if R2_DISCLAIMER_RE.search(last_sent):
+            m_disc = R2_DISCLAIMER_RE.search(last_sent)
+            if m_disc and not R2_SUBSTANTIVE_PIVOT_RE.search(last_sent[m_disc.end() :]):
                 has_concrete = bool(R2_CONCRETE_SCOPE_RE.search(last_sent))
                 if not has_concrete:
                     add(
@@ -1527,18 +1546,19 @@ def _audit_paper_structure_and_style(
     summary_para_count = counts["summary_para_count"]
     analysis_para_count = counts["analysis_para_count"]
     if len(body_paras) >= 4:
-        if summary_para_count >= 2 and analysis_para_count == 0:
+        summary_ratio = summary_para_count / len(body_paras)
+        if summary_para_count >= 2 and analysis_para_count == 0 and summary_ratio >= 0.25:
             add(
                 Finding(
                     rule_id="R4C",
-                    severity="BLOCK",
+                    severity="WARN" if (profile == "social" and summary_ratio < 0.40) else "BLOCK",
                     location="全文本文",
                     message=f"本文共 {len(body_paras)} 段（含 {summary_para_count} 段法條／實務／學說整理），但完全未見作者自行評析",
                     excerpt="（全文欠缺「本文認為／評析／論證批判」等作者分析段落）",
                     fix="刪減單純資料彙整比例，針對核心爭點與重要裁判逐一加入本文之規範評析與立場證立。",
                 )
             )
-        elif summary_para_count >= 4 and (analysis_para_count / len(body_paras)) < 0.20:
+        elif summary_para_count >= 4 and summary_ratio >= 0.25 and (analysis_para_count / len(body_paras)) < 0.20:
             add(
                 Finding(
                     rule_id="R4C",
@@ -1649,6 +1669,12 @@ def _check_implausible_years(
     for m_yr in R9_YEAR_CONTEXT_RE.finditer(text):
         yr = int(m_yr.group(1))
         if yr > max_valid_year:
+            window = text[max(0, m_yr.start() - 35) : min(len(text), m_yr.end() + 35)]
+            if not is_ref_or_footnote:
+                if not R9_ACADEMIC_CITE_CUE_RE.search(window):
+                    continue
+                if yr <= 2100 and R9_FUTURE_POLICY_RE.search(window):
+                    continue
             add(
                 Finding(
                     rule_id="R9A",

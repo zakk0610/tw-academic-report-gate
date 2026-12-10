@@ -1036,6 +1036,92 @@ class VerifyReportTests(unittest.TestCase):
             self.assertIn("TW Academic Report Gate (citations)", out_cit_txt)
             self.assertIn("刑法第15條", out_cit_txt)
 
+    def test_stress_136_realworld_regressions(self) -> None:
+        """Regression guard for all 6 real-world false positives proven on 136 Taiwan legal/social docs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+
+            # 1. R8D exempts formal metadata headings ("一、題目：..."), statute headings ("第一條：目標"), and trailing lead-in colons
+            # 2. R9A exempts future policy target years (2030/2050) in body prose, while still blocking future bib years
+            # 3. R2A exempts mid-sentence problem statements & concessive clauses ("仍有待進一步觀察，本文試以...", "雖未必代表...但亦是...")
+            # 4. R4C recognizes policy/objective analysis verbs ("建議主管機關", "爰建議", "癥結在於") on >=4 body paras
+            ly_style = t / "ly_realworld.md"
+            ly_style.write_text(
+                "# 氣候調適與國民法官制度研析\n\n"
+                "## 一、題目：法國運動政策與氣候變遷調適整合機制之研析\n\n"
+                "### 第一條：目標\n"
+                "法國體育部於 2024 年公布「第一期國家運動氣候變遷調適計畫（2024-2030 年）」。"
+                "本計畫邀集各大學專家研商，預計於 2026 年完成 50% 培訓，2030 年達 100%。\n\n"
+                "### 二、問題爭點\n"
+                "制度施行至今，國民法官是否發揮實質作用，仍有待進一步觀察，本文試以施行數據檢驗並提出建議。"
+                "此外，處罰輕重未必反映實際風險，而係取決於所適用之條文，其根源在於法律定性尚有疑義。\n\n"
+                "實務見解指出相關裁罰標準分歧，學說上亦對依氣候變遷因應法第18條規定之授權範圍多所討論。\n\n"
+                "另依緊急應變法第5條與食安法第8條第1項，規範核心癥結在於主管機關權責分散，"
+                "評議過程之保密與觀察方式本法第85條與本法第5條及該法第1條亦僅作原則宣示，"
+                "另氣候變遷因應法第18條與屬醫材法第19條第2項均待整合，爰建議主管機關評估修正相關子法並明定分級裁罰基準。\n\n"
+                "### 三、依據上述說明檢討結論：\n"
+                "綜合研析，應於專法明定分級裁罰標準以回應實務需求。\n",
+                encoding="utf-8",
+            )
+            c1, out1, err1 = run_cli("paper", str(ly_style), "--profile", "law", "--json")
+            self.assertEqual(c1, 0, msg=f"LY-style real-world legal report must PASS with 0 BLOCKs: {out1}\n{err1}")
+            d1 = json.loads(out1)
+            b1 = [f for f in d1["findings"] if f["severity"] == "BLOCK"]
+            self.assertEqual(b1, [], msg=f"Unexpected BLOCKs: {b1}")
+            self.assertGreaterEqual(d1["stats"]["body_paragraphs"], 4, msg=d1["stats"])
+            self.assertGreaterEqual(d1["stats"]["analysis_paragraphs"], 1, msg=d1["stats"])
+
+            # R9A must STILL BLOCK an actual future publication year in references!
+            fake_future_ref = t / "fake_future_ref.md"
+            fake_future_ref.write_text(
+                "## 壹、緒論\n本文探討氣候法制。\n\n"
+                "## 參考文獻\n王大明（2035）。〈未來氣候法論〉，《月旦法學雜誌》，第999期，頁1-20。\n",
+                encoding="utf-8",
+            )
+            c_ff, out_ff, _ = run_cli("paper", str(fake_future_ref), "--json")
+            self.assertEqual(c_ff, 1, msg=out_ff)
+            self.assertIn("R9A", {f["rule_id"] for f in json.loads(out_ff)["findings"] if f["severity"] == "BLOCK"})
+
+            # 5. R3A must NOT block non-comparative descriptive "各具特色" and R2A must NOT block concessive "雖未必代表...但亦是..."
+            #    and R4C must NOT block long social essay with only 2/10 incidental statute/citation paragraphs
+            soc_real = t / "soc_realworld.md"
+            filler_paras = "\n\n".join(
+                f"第{i}段田野訪談紀錄描述台灣地方跑團成員週末晨跑與社群互動的日常實踐脈絡，呈現身體經驗與地方空間的連結。"
+                for i in range(1, 9)
+            )
+            soc_real.write_text(
+                "# 跑步的運動社會學分析\n\n"
+                "## 壹、運動社群實踐\n"
+                "每個人跑起來的機緣迥異，因此形塑出形形色色、各具特色的跑步自我。有競技選手，也有休閒跑者。\n\n"
+                "上述轉變，雖未必代表地方政治生態將立即翻轉，但亦是觀察公民參與的重要指標，值得留意。\n\n"
+                "依國民體育法第44條規定，地方政府應推動全民運動；學者亦曾依相關條文探討公共空間配置。\n\n"
+                "另外，實務見解指出公園使用管理須兼顧不同族群權益。\n\n"
+                f"{filler_paras}\n",
+                encoding="utf-8",
+            )
+            c2, out2, err2 = run_cli("paper", str(soc_real), "--profile", "social", "--json")
+            self.assertEqual(c2, 0, msg=f"Real social-science patterns must PASS: {out2}\n{err2}")
+            b2 = [f for f in json.loads(out2)["findings"] if f["severity"] == "BLOCK"]
+            self.assertEqual(b2, [], msg=f"Unexpected social BLOCKs: {b2}")
+
+            # 6. `citations` filters anaphoric stubs (本法/該法/同法/...本法), trims single-char prefixes (另/屬), and keeps 緊急應變法 intact
+            c_cit, out_cit, err_cit = run_cli("citations", str(ly_style), "--json")
+            self.assertEqual(c_cit, 0, msg=err_cit)
+            statutes = [s["statute"] for s in json.loads(out_cit)["statutes"]]
+            self.assertIn("氣候變遷因應法第18條", statutes, msg=statutes)
+            self.assertIn("食安法第8條第1項", statutes, msg=statutes)
+            self.assertIn("醫材法第19條第2項", statutes, msg=statutes)
+            self.assertIn("緊急應變法第5條", statutes, msg=statutes)
+            for bad in (
+                "本法第5條",
+                "該法第1條",
+                "評議過程之保密與觀察方式本法第85條",
+                "變法第5條",
+                "另氣候變遷因應法第18條",
+                "屬醫材法第19條第2項",
+            ):
+                self.assertNotIn(bad, statutes, msg=f"Dirty/anaphoric statute leaked: {statutes}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
