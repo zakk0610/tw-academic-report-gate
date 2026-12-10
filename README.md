@@ -48,6 +48,12 @@
 
 ---
 
+## 實證設計依據
+
+- [100 篇台灣學生法學報告 AI 鑑識與可判斷性實證研究](docs/student-law-100-ai-study.md)：以 50 篇 ChatGPT 問世前純人類學生法學報告對照 50 篇 2025–2026 AI 時代報告（共 958,411 字、去識別化），實測哪些數位痕跡可客觀確證 AI 參與、為何 84% 報告單憑文體無法區分人機，以及本工具堅持「只做品質閘門與口試出題、不輸出 AI 機率百分比」的實證理由。
+
+---
+
 ## 回饋與問題回報
 
 遇到誤判、想補充規則，或不同科系有需要調整的地方，歡迎聯絡作者：
@@ -78,7 +84,7 @@ python3 -B scripts/check_coverage.py
 ```
 
 - 選配台灣法源查證 MCP（非必要）：[lawchat-oss/mcp-taiwan-legal-db](https://github.com/lawchat-oss/mcp-taiwan-legal-db)（MIT）
-- 檔案結構：`SKILL.md`、`scripts/verify_report.py`、`scripts/lint_docs.py`、`scripts/test_verify_report.py`、`scripts/check_coverage.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`
+- 檔案結構：`SKILL.md`、`scripts/verify_report.py`、`scripts/lint_docs.py`、`scripts/test_verify_report.py`、`scripts/check_coverage.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`、`docs/student-law-100-ai-study.md`
 
 </details>
 
