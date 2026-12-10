@@ -1067,9 +1067,7 @@ def _clean_tw_statute(raw: str) -> str:
         return ""
     for m in reversed(list(STATUTE_CLAUSE_SPLIT_RE.finditer(compact))):
         candidate = compact[m.end() :]
-        if STATUTE_ANAPHORIC_RE.search(candidate):
-            return ""
-        if STATUTE_NAME_SUFFIX_RE.match(candidate):
+        if STATUTE_NAME_SUFFIX_RE.match(candidate) and not STATUTE_ANAPHORIC_RE.match(candidate):
             return candidate
     return compact if STATUTE_NAME_SUFFIX_RE.match(compact) else ""
 

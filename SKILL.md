@@ -139,4 +139,7 @@ python3 scripts/verify_report.py slides <簡報路徑> --minutes 20 --paper <報
 ```bash
 python3 -B scripts/lint_docs.py
 python3 -B scripts/test_verify_report.py
+python3 -B scripts/check_coverage.py
 ```
+- **防誤報測試必驗前置條件**：撰寫「不應觸發某規則」的回歸測試時，禁止只斷言 `BLOCK == []`，須同步驗證該規則的進入門檻已滿足（如測 `R4C` 須確認 `body_paragraphs >= 4` 與 `analysis_paragraphs >= 1`），避免條件沒進去造成假通過。
+- **順手微調必補測試與跑覆蓋閘門**：測試全綠後若再微調邏輯，必須補上對應正反例並通過 [scripts/check_coverage.py](scripts/check_coverage.py)（要求所有異動可執行語句與 29 條規則碼全數命中）。

@@ -1122,6 +1122,49 @@ class VerifyReportTests(unittest.TestCase):
             ):
                 self.assertNotIn(bad, statutes, msg=f"Dirty/anaphoric statute leaked: {statutes}")
 
+    def test_warn_rules_r1b_r2b_r3b_and_coverage_branches(self) -> None:
+        """Cover R1B/R2B/R3B/R4C-WARN, statute fallback, and R9A distant-cue body year branch."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            p = t / "warn_and_branch.md"
+            p.write_text(
+                "# 平台監理與創新法制分析\n\n"
+                "## 壹、實務與學說檢討\n"
+                # R1B: short bare assertion (<=18 chars, no comma, >=3 sentences) + R2B: hedge opener with concrete scope anchor
+                "演算法監理勢在必行。各國近年持續修正數位服務規範以回應市場變化。實務運作亦逐步建立合規審查機制。"
+                "不過，依現行行政程序法第9條之規定，該結論僅及於高風險系統要件，尚難一概而論。\n\n"
+                # R3B (paired contrast + concrete anchor) + R3B (unanchored degree hedge in next para)
+                "比較台美制度時，兩國的制度設計不同；相較於我國採事後裁罰構成要件，美國則偏重事前揭露門檻。\n\n"
+                "此一現象在一定程度上反映產業生態轉變，值得後續持續觀察。\n\n"
+                # 5 summary paras + 1 analysis para (6 body paras total -> analysis ratio 1/6 = 17% < 20% -> R4C WARN)
+                "實務見解認為平台應負善良管理人注意義務。\n\n"
+                "學說上對責任分配分為多數說與少數說，各依不同理論基礎展開討論。\n\n"
+                "最高法院110年度台上字第100號判決亦曾針對交易安全義務提出說明。\n\n"
+                "最高法院111年度台上字第200號判決進一步討論平台揭露資訊之範圍。\n\n"
+                # R9A distant-cue branch: academic cue ('大學') > 35 chars away from future year (2030年)
+                "本節先回顧各大專校院與大學既有討論背景，再檢視相關產業轉型藍圖與淨零路徑規劃之長期影響，該藍圖排定（2030年）起分階段落實。"
+                "產業創新條例第10條提供研發補助法源，本文認為主管機關應同步強化法遵稽核。\n",
+                encoding="utf-8",
+            )
+            c, out, err = run_cli("paper", str(p), "--profile", "law", "--json")
+            self.assertEqual(c, 0, msg=f"WARN-only document should PASS with 0 BLOCKs: {out}\n{err}")
+            data = json.loads(out)
+            blocks = [f for f in data["findings"] if f["severity"] == "BLOCK"]
+            warns = {f["rule_id"] for f in data["findings"] if f["severity"] == "WARN"}
+            self.assertEqual(blocks, [], msg=f"Unexpected BLOCKs: {blocks}")
+            # Precondition assertions to prevent false-green passes
+            self.assertGreaterEqual(data["stats"]["body_paragraphs"], 6, msg=data["stats"])
+            self.assertGreaterEqual(data["stats"]["summary_or_authority_paragraphs"], 4, msg=data["stats"])
+            self.assertEqual(data["stats"]["analysis_paragraphs"], 1, msg=data["stats"])
+            for expected_warn in ("R1B", "R2B", "R3B", "R4C"):
+                self.assertIn(expected_warn, warns, msg=f"Missing {expected_warn} in {warns}")
+
+            # Verify statute fallback branch (unlisted law name without clause prefix)
+            c_cit, out_cit, err_cit = run_cli("citations", str(p), "--json")
+            self.assertEqual(c_cit, 0, msg=err_cit)
+            statutes = [s["statute"] for s in json.loads(out_cit)["statutes"]]
+            self.assertIn("產業創新條例第10條", statutes, msg=statutes)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

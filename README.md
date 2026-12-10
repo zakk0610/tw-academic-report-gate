@@ -74,10 +74,11 @@ python3 scripts/verify_report.py slides 簡報.pptx --minutes 20 --paper 報告.
 python3 scripts/verify_report.py drill 報告.docx --slides 簡報.pptx --minutes 20
 python3 -B scripts/lint_docs.py
 python3 -B scripts/test_verify_report.py
+python3 -B scripts/check_coverage.py
 ```
 
 - 選配台灣法源查證 MCP（非必要）：[lawchat-oss/mcp-taiwan-legal-db](https://github.com/lawchat-oss/mcp-taiwan-legal-db)（MIT）
-- 檔案結構：`SKILL.md`、`scripts/verify_report.py`、`scripts/lint_docs.py`、`scripts/test_verify_report.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`
+- 檔案結構：`SKILL.md`、`scripts/verify_report.py`、`scripts/lint_docs.py`、`scripts/test_verify_report.py`、`scripts/check_coverage.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`
 
 </details>
 
