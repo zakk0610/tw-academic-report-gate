@@ -6,7 +6,7 @@ Claude Code / Claude.ai Code Execution, ChatGPT / Codex, Gemini, and local machi
 
 Subcommands:
   paper      Audit a report (.md, .txt, .docx, .pdf) against rules R1-R4, R6-R9 (--profile law|social).
-  slides     Audit an oral presentation deck (.pptx, .md, .txt) against rule R5.
+  slides     Audit an oral presentation deck (.pptx, .pdf, .md, .txt) against rule R5.
   citations  Extract a read-only verification inventory of authorities, statutes, bibliography, URLs & foreign law.
   drill      Extract real exam targets from a report and/or slides for Q&A rehearsal.
   doctor     Verify runtime environment and built-in XML/ZIP parsers.
@@ -61,6 +61,7 @@ class PaperDoc:
     headings: list[Heading]
     doc_title: str = ""
     footnotes: list[str] = field(default_factory=list)
+    table_texts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -74,6 +75,7 @@ class Slide:
     notes_spoken_units: int
     role: str  # cover | outline | background | core | conclusion | references | unknown
     long_table_cells: list[str] = field(default_factory=list)
+    supports_notes: bool = True
 
 
 @dataclass
@@ -384,6 +386,24 @@ def _load_docx_notes(zf: zipfile.ZipFile, ns: dict[str, str]) -> list[str]:
     return notes
 
 
+def _extract_docx_table_text(tbl: ET.Element, ns: dict[str, str]) -> str:
+    rows: list[str] = []
+    for tr in tbl.findall("./w:tr", ns):
+        cells: list[str] = []
+        for tc in tr.findall("./w:tc", ns):
+            cell_parts: list[str] = []
+            for p in tc.findall(".//w:p", ns):
+                pt = "".join(t.text for t in p.findall(".//w:t", ns) if t.text).strip()
+                if pt:
+                    cell_parts.append(pt)
+            cell_text = " ".join(cell_parts).strip()
+            if cell_text:
+                cells.append(cell_text)
+        if cells:
+            rows.append(" ｜ ".join(cells))
+    return "\n".join(rows)
+
+
 def load_paper_docx(path: Path) -> PaperDoc:
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
     with zipfile.ZipFile(path, "r") as zf:
@@ -395,16 +415,22 @@ def load_paper_docx(path: Path) -> PaperDoc:
     if body is None:
         return PaperDoc(paragraphs=[], headings=[], doc_title="", footnotes=footnotes)
 
+    table_texts: list[str] = []
+
     def iter_body_paragraphs(elem: ET.Element) -> Iterable[ET.Element]:
         for child in elem:
             tag = child.tag.rsplit("}", 1)[-1]
             if tag == "p":
                 yield child
+            elif tag == "tbl":
+                # Keep tables out of prose rules (R1-R4/R6/R8), but preserve cells for citations & R7 anchors
+                tbl_text = _extract_docx_table_text(child, ns)
+                if tbl_text:
+                    table_texts.append(tbl_text)
             elif tag == "sdt":
                 sdt_content = child.find("w:sdtContent", ns)
                 if sdt_content is not None:
                     yield from iter_body_paragraphs(sdt_content)
-            # Explicitly skip w:tbl (tables are structured comparisons, not prose)
 
     paragraphs: list[Paragraph] = []
     headings: list[Heading] = []
@@ -469,12 +495,74 @@ def load_paper_docx(path: Path) -> PaperDoc:
             )
         )
 
-    return PaperDoc(paragraphs=paragraphs, headings=headings, doc_title=doc_title, footnotes=footnotes)
+    return PaperDoc(
+        paragraphs=paragraphs,
+        headings=headings,
+        doc_title=doc_title,
+        footnotes=footnotes,
+        table_texts=table_texts,
+    )
 
 
 PDF_PAGE_NUM_RE = re.compile(r"^(?:[-–—]?\s*\d{1,4}\s*[-–—]?|第\s*\d+\s*頁(?:\s*[/，,]?\s*共\s*\d+\s*頁)?|\d+\s*/\s*\d+|Page\s+\d+(?:\s+of\s+\d+)?)$", re.IGNORECASE)
+PDF_EDGE_PAGE_NUM_RE = re.compile(
+    r"(?:^\s*\d{1,4}\s+|\s+\d{1,4}\s*$|"
+    r"(?:^|[\s｜|/\-])第\s*\d+\s*頁(?:\s*[/，,]?\s*共\s*\d+\s*頁)?(?:$|[\s｜|/\-])|"
+    r"(?:^|[\s｜|/\-])Page\s+\d+(?:\s+of\s+\d+)?(?:$|[\s｜|/\-]))",
+    re.IGNORECASE,
+)
 PDF_BULLET_RE = re.compile(r"^[●•▪■◆◇○◎▶►]\s*")
 PDF_PARA_END_RE = re.compile(r"[。！？；」』）)：:!?.]$")
+
+
+def _normalize_pdf_edge_line(line: str) -> str:
+    cleaned = PDF_EDGE_PAGE_NUM_RE.sub(" ", line)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _strip_pdf_repeated_edges(pages: list[list[str]]) -> list[list[str]]:
+    """Remove running headers/footers repeating across >=3 pages and >=50% of non-empty pages."""
+    non_empty_indices = [i for i, pl in enumerate(pages) if any(pl)]
+    total = len(non_empty_indices)
+    if total < 3:
+        return pages
+
+    header_counts: dict[str, int] = {}
+    footer_counts: dict[str, int] = {}
+    for i in non_empty_indices:
+        non_empty = [s for s in pages[i] if s]
+        h_line = non_empty[0]
+        if not h_line.endswith(("。", "！", "？")):
+            h_key = _normalize_pdf_edge_line(h_line)
+            if h_key and len(h_key) <= 80:
+                header_counts[h_key] = header_counts.get(h_key, 0) + 1
+        if len(non_empty) >= 2:
+            f_line = non_empty[-1]
+            if not f_line.endswith(("。", "！", "？")):
+                f_key = _normalize_pdf_edge_line(f_line)
+                if f_key and len(f_key) <= 80:
+                    footer_counts[f_key] = footer_counts.get(f_key, 0) + 1
+
+    rep_headers = {k for k, c in header_counts.items() if c >= 3 and c * 2 >= total}
+    rep_footers = {k for k, c in footer_counts.items() if c >= 3 and c * 2 >= total}
+    if not rep_headers and not rep_footers:
+        return pages
+
+    cleaned_pages: list[list[str]] = []
+    for pl in pages:
+        items = list(pl)
+        first_idx = next((idx for idx, s in enumerate(items) if s), None)
+        last_idx = next((idx for idx in range(len(items) - 1, -1, -1) if items[idx]), None)
+        if first_idx is not None and _normalize_pdf_edge_line(items[first_idx]) in rep_headers:
+            items[first_idx] = ""
+        if (
+            last_idx is not None
+            and last_idx != first_idx
+            and _normalize_pdf_edge_line(items[last_idx]) in rep_footers
+        ):
+            items[last_idx] = ""
+        cleaned_pages.append(items)
+    return cleaned_pages
 
 
 def extract_pdf_text(path: Path) -> str:
@@ -515,14 +603,21 @@ def extract_pdf_text(path: Path) -> str:
 
 def reflow_pdf_text(text: str) -> str:
     """Rejoin PDF hard-wrapped lines into blank-line separated paragraphs."""
-    lines: list[str] = []
+    pages: list[list[str]] = []
     for page in text.split("\f"):
+        page_lines: list[str] = []
         for raw in page.splitlines():
             s = raw.replace("\u00a0", " ").strip()
             if s and PDF_PAGE_NUM_RE.match(s):
                 continue
-            lines.append(s)
+            page_lines.append(s)
+        pages.append(page_lines)
+
+    lines: list[str] = []
+    for page_lines in _strip_pdf_repeated_edges(pages):
+        lines.extend(page_lines)
         lines.append("")
+
     widths = sorted(len(x) for x in lines if len(x) >= 8)
     full_width = widths[int(len(widths) * 0.75)] if widths else 40
 
@@ -576,7 +671,7 @@ def load_paper(path: Path) -> PaperDoc:
 
 
 # ---------------------------------------------------------------------------
-# Slide loaders (.pptx, .md, .txt)
+# Slide loaders (.pptx, .pdf, .md, .txt)
 # ---------------------------------------------------------------------------
 
 SLIDE_REFERENCES_RE = re.compile(
@@ -669,7 +764,8 @@ def _resolve_pptx_slide_paths(zf: zipfile.ZipFile) -> list[str]:
 
 
 def _build_slides(
-    parsed_raw: list[tuple[str, list[str], list[str], list[str], str]]
+    parsed_raw: list[tuple[str, list[str], list[str], list[str], str]],
+    supports_notes: bool = True,
 ) -> list[Slide]:
     total = len(parsed_raw)
     result: list[Slide] = []
@@ -688,6 +784,7 @@ def _build_slides(
                 notes_spoken_units=count_spoken_units(notes),
                 role=role,
                 long_table_cells=long_table_cells,
+                supports_notes=supports_notes,
             )
         )
     return result
@@ -886,13 +983,66 @@ def _looks_like_markdown_slides(path: Path) -> bool:
     return False
 
 
+def load_slides_pdf(path: Path) -> list[Slide]:
+    raw = extract_pdf_text(path)
+    pages: list[list[str]] = []
+    for page in raw.split("\f"):
+        page_lines: list[str] = []
+        for line in page.splitlines():
+            s = line.replace("\u00a0", " ").strip()
+            if s and PDF_PAGE_NUM_RE.match(s):
+                continue
+            page_lines.append(s)
+        pages.append(page_lines)
+
+    parsed_raw: list[tuple[str, list[str], list[str], list[str], str]] = []
+    total_units = 0
+    for page_lines in _strip_pdf_repeated_edges(pages):
+        cleaned: list[str] = []
+        for s in page_lines:
+            if not s:
+                continue
+            item = PDF_BULLET_RE.sub("", s).strip()
+            m_md = MD_BULLET_RE.match(item)
+            if m_md:
+                item = m_md.group(1).strip()
+            if item:
+                cleaned.append(item)
+        if not cleaned:
+            continue
+        title = cleaned[0]
+        bullets = cleaned[1:]
+        total_units += count_cjk_and_words(" ".join(cleaned))
+        parsed_raw.append((title, bullets, [], [], ""))
+
+    if not parsed_raw or total_units < 10:
+        raise ValueError(
+            "PDF 簡報幾乎沒有可擷取文字（可能是純圖片匯出檔），請改用原始 .pptx 或匯出含文字層之 PDF。"
+        )
+    return _build_slides(parsed_raw, supports_notes=False)
+
+
+def _looks_like_pdf_slides(path: Path) -> bool:
+    """Conservatively detect whether a standalone .pdf passed to `drill` is a slide deck."""
+    if path.suffix.lower() != ".pdf":
+        return False
+    raw = extract_pdf_text(path)
+    pages = [p for p in raw.split("\f") if count_cjk_and_words(p) > 0]
+    if len(pages) < 3:
+        return False
+    avg_units = sum(count_cjk_and_words(p) for p in pages) / len(pages)
+    return avg_units <= 160
+
+
 def load_slides(path: Path) -> list[Slide]:
     suffix = path.suffix.lower()
     if suffix == ".pptx":
         return load_slides_pptx(path)
+    if suffix == ".pdf":
+        return load_slides_pdf(path)
     if suffix in {".md", ".markdown", ".txt"}:
         return load_slides_markdown(path)
-    raise ValueError(f"Unsupported slides format: {suffix} (use .pptx, .md, or .txt)")
+    raise ValueError(f"Unsupported slides format: {suffix} (use .pptx, .pdf, .md, or .txt)")
 
 
 # ---------------------------------------------------------------------------
@@ -1101,7 +1251,8 @@ R8_FIRSTLY_RE = re.compile(r"首先")
 R8_HEADING_COLON_RE = re.compile(r"(：|(?<!\d)(?<!https)(?<!http):(?!\d)(?!//))")
 R8_CASE_COLON_EXEMPT_RE = re.compile(
     r"(?:^(?:[壹貳參肆伍陸柒捌玖拾一二三四五六七八九十]+[、．.\s]+|（[一二三四五六七八九十\d]+）\s*|\d+[.、．]\s*)?"
-    r"(?:案例|實例|個案|附論|補論|評釋對象|題目|主旨|案由|日期|作者|撰稿人|組室|編號|類別)[一二三四五六七八九十\d]*\s*[：:]|"
+    r"(?:案例|實例|個案|附論|補論|評釋對象|題目|主旨|案由|日期|作者|撰稿人|組室|編號|類別|(?:[中英]文)?摘要|關鍵[詞字])[一二三四五六七八九十\d]*\s*[：:]|"
+    r"^(?:附[圖表]\s*[一二三四五六七八九十百千\d]*|[圖表]\s*[一二三四五六七八九十百千\d]+)(?:[-–—.．][一二三四五六七八九十\d]+)?\s*[：:]|"
     r"^第\s*[0-9一二三四五六七八九十百千]+(?:條之\s*[0-9一二三四五六七八九十]+|-\d+)?\s*條\s*[：:]|"
     r"[：:]\s*$)"
 )
@@ -1120,7 +1271,7 @@ R9_HISTORICAL_DOC_RE = re.compile(
 R9_FUTURE_POLICY_RE = re.compile(
     r"(?:20\d\d\s*[-–—~至到]\s*20\d\d|預計|目標|計畫|規劃|願景|淨零|減碳|達成|達\s*\d+|施行|展望|前景|政策目標|調適計畫|年前|之前完成)"
 )
-R9_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+R9_URL_RE = re.compile(r"https?://[^\s<>（）「」『』【】｜，。；、\u4e00-\u9fff]+", re.IGNORECASE)
 R9_ACCESS_DATE_RE = re.compile(r"(瀏覽|檢索|最後瀏覽|查詢日期|accessed|visited)", re.IGNORECASE)
 R9_PAGE_RE = re.compile(r"(頁|p\.\s*\d|pp\.\s*\d|\d+\s*[-–—]\s*\d+)")
 
@@ -1173,11 +1324,13 @@ def _clean_tw_statute(raw: str) -> str:
 def _scan_foreign_jurisdictions(
     non_ref_paras: Sequence[Paragraph],
     footnotes: Sequence[str],
+    table_texts: Sequence[str] = (),
 ) -> tuple[str, list[dict[str, object]], list[str]]:
     """Shared comparative-law extractor used by both paper audit (R7) and drill."""
     full_non_ref_text = "\n".join(p.section_title + "\n" + p.text for p in non_ref_paras)
     scannable = R7_EXCLUSION_CLAUSE_RE.sub("", full_non_ref_text)
-    anchor_corpus = scannable + ("\n" + "\n".join(footnotes) if footnotes else "")
+    extra_anchors = [x for x in (*footnotes, *table_texts) if x]
+    anchor_corpus = scannable + ("\n" + "\n".join(extra_anchors) if extra_anchors else "")
 
     detected: list[dict[str, object]] = []
     for label, req_langs, mention_re, anchor_re in JURISDICTION_SPECS:
@@ -1487,8 +1640,11 @@ def _audit_paper_comparative_law(
     footnotes: Sequence[str],
     readable_langs: set[str],
     add: object,
+    table_texts: Sequence[str] = (),
 ) -> None:
-    full_non_ref_text, detected, outliers = _scan_foreign_jurisdictions(non_ref_paras, footnotes)
+    full_non_ref_text, detected, outliers = _scan_foreign_jurisdictions(
+        non_ref_paras, footnotes, table_texts
+    )
     has_comp_rationale = bool(R7_RATIONALE_RE.search(full_non_ref_text))
 
     for item in detected:
@@ -1904,7 +2060,9 @@ def audit_paper(
     non_ref_paras = [p for p in doc.paragraphs if p.section_role != "references"]
 
     counts = _audit_paper_paragraphs(doc.paragraphs, add, profile=profile)
-    _audit_paper_comparative_law(non_ref_paras, doc.headings, doc.footnotes, readable_langs, add)
+    _audit_paper_comparative_law(
+        non_ref_paras, doc.headings, doc.footnotes, readable_langs, add, doc.table_texts
+    )
     _audit_paper_structure_and_style(
         doc, intro_paras, body_paras, conclusion_paras, counts, findings, add, profile=profile
     )
@@ -2066,8 +2224,9 @@ def audit_slides(
                 )
             )
 
+    notes_supported = any(s.supports_notes for s in slides)
     # R5C: Speaker notes / comprehension self-check & spoken time budget
-    if content_slides:
+    if content_slides and notes_supported:
         notes_coverage = slides_with_notes / len(slides)
         if notes_coverage < 0.50:
             add(
@@ -2194,6 +2353,7 @@ def audit_slides(
         "conclusion_slides": len(concl_slides),
         "slides_with_notes": slides_with_notes,
         "total_notes_spoken_units": total_notes_units,
+        "notes_supported": notes_supported,
         "target_minutes": minutes,
         "paper_crosscheck_enabled": bool(paper_paragraphs),
     }
@@ -2201,7 +2361,7 @@ def audit_slides(
 
 
 # ---------------------------------------------------------------------------
-# Oral defense drill target extractor (Mode 2)
+# Oral defense drill target extractor (Mode C)
 # ---------------------------------------------------------------------------
 
 
@@ -2236,7 +2396,9 @@ def extract_drill_targets(
             elif p.section_role == "conclusion" and len(conclusion_claims) < 3:
                 conclusion_claims.append({"location": loc, "excerpt": trim_excerpt(p.text, 90)})
 
-        _, detected_jurs, outliers = _scan_foreign_jurisdictions(non_ref, paper_doc.footnotes)
+        _, detected_jurs, outliers = _scan_foreign_jurisdictions(
+            non_ref, paper_doc.footnotes, paper_doc.table_texts
+        )
         for item in detected_jurs:
             foreign_jurisdictions.append(
                 {
@@ -2496,8 +2658,14 @@ def extract_citations_inventory(doc: PaperDoc) -> dict[str, object]:
                 seen_bib.add(entry)
                 bibliography.append({"entry": entry, "location": loc})
 
+    for tbl_idx, tbl_text in enumerate(doc.table_texts, start=1):
+        loc = f"表格 #{tbl_idx}"
+        for row_text in tbl_text.splitlines():
+            if row_text.strip():
+                scan_text(row_text, loc)
+
     non_ref = [p for p in doc.paragraphs if p.section_role != "references"]
-    _, detected_jurs, outliers = _scan_foreign_jurisdictions(non_ref, doc.footnotes)
+    _, detected_jurs, outliers = _scan_foreign_jurisdictions(non_ref, doc.footnotes, doc.table_texts)
     foreign_jurisdictions: list[dict[str, object]] = [
         {
             "jurisdiction": item["jurisdiction"],
@@ -2620,12 +2788,17 @@ def format_report(
             f"可核對語言 {','.join(stats['readable_langs'])}"  # type: ignore[arg-type]
         )
     elif mode == "slides":
+        notes_summary = (
+            f"備忘稿 {stats['slides_with_notes']}/{stats['total_slides']} 頁 "
+            f"（約 {stats['total_notes_spoken_units']} 字）"
+            if stats.get("notes_supported", True)
+            else "備忘稿 不適用（PDF 不含備忘稿欄位，略過 R5C）"
+        )
         lines.append(
             f"Stats  : 總頁數 {stats['total_slides']} "
             f"(實質頁 {stats['content_slides']}：背景 {stats['background_slides']} / "
             f"核心 {stats['core_slides']} / 結論 {stats['conclusion_slides']}) | "
-            f"備忘稿 {stats['slides_with_notes']}/{stats['total_slides']} 頁 "
-            f"（約 {stats['total_notes_spoken_units']} 字）| 目標 {stats['target_minutes']} 分鐘"
+            f"{notes_summary}| 目標 {stats['target_minutes']} 分鐘"
         )
 
     if not findings:
@@ -2648,6 +2821,20 @@ def format_report(
     return "\n".join(lines), (1 if failed else 0)
 
 
+def detect_pdf_backends() -> list[str]:
+    """Return available optional PDF extraction backends in priority order."""
+    import importlib.util
+    import shutil
+
+    available: list[str] = []
+    if shutil.which("pdftotext"):
+        available.append("pdftotext")
+    for mod_name in ("pypdf", "PyPDF2", "pdfplumber"):
+        if importlib.util.find_spec(mod_name) is not None:
+            available.append(mod_name)
+    return available
+
+
 def run_doctor() -> int:
     ver = sys.version_info
     ok_ver = ver >= (3, 9)
@@ -2657,9 +2844,17 @@ def run_doctor() -> int:
         ("stdlib_xml", hasattr(ET, "fromstring"), "available"),
     ]
     all_ok = all(ok for _, ok, _ in checks)
+    pdf_backends = detect_pdf_backends()
     print("=== TW Academic Report Gate (doctor) ===")
     for name, ok, detail in checks:
         print(f"  [{'OK' if ok else 'FAIL'}] {name}: {detail}")
+    if pdf_backends:
+        print(f"  [OK] pdf_backend: {', '.join(pdf_backends)} (optional)")
+    else:
+        print(
+            "  [INFO] pdf_backend: none (pdftotext/pypdf/PyPDF2/pdfplumber 未安裝；"
+            "若需檢查 .pdf 請先轉存 .txt/.docx，或安裝 poppler-utils / pypdf)"
+        )
     print(f"Status: {'READY' if all_ok else 'BROKEN'}")
     return 0 if all_ok else 2
 
@@ -2691,7 +2886,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_paper.add_argument("--strict", action="store_true", help="Fail (exit 1) on WARN as well as BLOCK")
     p_paper.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_slides = sub.add_parser("slides", help="Audit presentation slides (.pptx, .md, .txt)")
+    p_slides = sub.add_parser("slides", help="Audit presentation slides (.pptx, .pdf, .md, .txt)")
     p_slides.add_argument("file", type=Path, help="Path to slide deck file")
     p_slides.add_argument("--minutes", type=int, default=20, help="Target presentation time in minutes (default: 20)")
     p_slides.add_argument("--paper", type=Path, default=None, help="Optional report file to detect verbatim copy-paste")
@@ -2707,8 +2902,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_cit.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_drill = sub.add_parser("drill", help="Extract real exam targets from a report and/or slides for oral defense Q&A rehearsal")
-    p_drill.add_argument("file", type=Path, help="Primary file: report (.docx/.pdf/.md/.txt) or slides (.pptx/.md/.txt)")
-    p_drill.add_argument("--slides", type=Path, default=None, help="Optional slide deck (.pptx/.md/.txt) when primary file is a report")
+    p_drill.add_argument("file", type=Path, help="Primary file: report (.docx/.pdf/.md/.txt) or slides (.pptx/.pdf/.md/.txt)")
+    p_drill.add_argument("--slides", type=Path, default=None, help="Optional slide deck (.pptx/.pdf/.md/.txt) when primary file is a report")
     p_drill.add_argument("--paper", type=Path, default=None, help="Optional report (.docx/.pdf/.md/.txt) when primary file is a slide deck")
     p_drill.add_argument("--minutes", type=int, default=20, help="Target presentation time in minutes (default: 20)")
     p_drill.add_argument("--json", action="store_true", help="Emit JSON output")
@@ -2790,8 +2985,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ValueError("--minutes 必須大於或等於 1")
             paper_path: Path | None = args.paper
             slides_path: Path | None = args.slides
-            if args.file.suffix.lower() == ".pptx" or (
-                slides_path is None and paper_path is None and _looks_like_markdown_slides(args.file)
+            if (
+                args.file.suffix.lower() == ".pptx"
+                or (paper_path is not None and slides_path is None)
+                or (
+                    slides_path is None
+                    and paper_path is None
+                    and (
+                        _looks_like_markdown_slides(args.file)
+                        or _looks_like_pdf_slides(args.file)
+                    )
+                )
             ):
                 slides_path = slides_path or args.file
             else:
