@@ -70,7 +70,7 @@ python3 scripts/verify_report.py paper <報告路徑> --profile social --readabl
 ```bash
 python3 scripts/verify_report.py citations <報告路徑>
 ```
-- 抽出全篇引用的裁判字號、法條條文、參考文獻／學術註腳、網址（含是否缺瀏覽日）與外國法制，供作者交稿前逐筆回原資料庫核對真偽與現行效力。
+- 抽出全篇引用的裁判字號（含憲裁字與判例）、法條條文、參考文獻／學術註腳、學術 DOI、網址（含 DOCX／PDF 隱藏超連結與是否缺瀏覽日）與外國法制，供作者交稿前逐筆回原資料庫核對真偽與現行效力。
 
 ### 步驟 3｜簡報與時間配比驗證（`.pptx` / `.pdf` / `.md` / `.txt`）
 ```bash
@@ -121,8 +121,8 @@ python3 scripts/verify_report.py slides <簡報路徑> --minutes 20 --paper <報
 | `R5A–R5F` | 簡報直抄原文、過密與超時配比 | BLOCK / WARN | 查單頁字密（比較表不誤算條列點）、抄回原文（豁免引號內條文／判決原文）、缺備忘稿、背景頁（>25% WARN／>35% BLOCK）、缺架構或結論、講稿超時、抽象標題 |
 | `R6A/R6B` | 結論出現研究限制 | BLOCK（`law`） / 豁免（`social`） | 法學報告研究限制一律放「緒論／研究範圍與限制」；社科實證允許結論交代研究限制 |
 | `R7A/R7B/R7C` | 無法查核的外文翻譯與離題比較法 | BLOCK / WARN | 核對 `--readable-langs`、正文或註腳二手轉引標註、選樣正當性與原文錨點 |
-| `R8A–R8E` | 大陸用語、術語誤用、AI 套語、條列正文與標題破綻 | `R8A/B/E` WARN；`R8C` BLOCK；`R8D` `law` BLOCK（豁免案例／圖表／摘要）／`social` WARN | 校準台灣法律用語、刪 AI 填充詞與套語、禁簡報條列體、避章節標題冒號與主標題套板尾綴 |
-| `R9A–R9C` | 異常書目年份、缺查證錨點與標題層級混用 | `R9A` BLOCK / `R9B/C` WARN | 擋下正文／註腳／書目異常或未來出版年（排除歷史文獻年分）；補瀏覽日與期刊頁碼；統一標題序號體系 |
+| `R8A–R8E` | 大陸用語、術語誤用、AI 套語、條列正文與標題破綻 | `R8A/B/E` WARN；`R8C` BLOCK；`R8D` `law` BLOCK（豁免案例／圖表／摘要）／`social` WARN | 校準台灣法律用語（豁免引號／書名號與「合同行為」；對岸脈絡加註供自行確認）、刪 AI 填充詞與套語、禁簡報條列體、避章節標題冒號與主標題套板尾綴 |
+| `R9A–R9D` | 異常書目年份、缺查證錨點、標題層級混用與 AI 來源參數連結 | `R9A` BLOCK / `R9B/C/D` WARN | 擋下正文／註腳／書目異常或未來出版年；補瀏覽日與期刊頁碼；統一標題序號；連結含 `utm_source=chatgpt.com` 等參數時僅溫和提醒核對一手來源與揭露規定（不代表代寫） |
 
 ### 依需要載入的參考文件
 - 改寫報告文句與段落結構 → [references/rewrite-patterns.md](references/rewrite-patterns.md)

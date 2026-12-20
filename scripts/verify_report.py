@@ -62,6 +62,7 @@ class PaperDoc:
     doc_title: str = ""
     footnotes: list[str] = field(default_factory=list)
     table_texts: list[str] = field(default_factory=list)
+    hyperlinks: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -404,16 +405,42 @@ def _extract_docx_table_text(tbl: ET.Element, ns: dict[str, str]) -> str:
     return "\n".join(rows)
 
 
+def _load_docx_hyperlinks(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
+    """Extract external HTTP(S) hyperlinks from DOCX relationship parts."""
+    rel_ns = {"rel": "http://schemas.openxmlformats.org/package/2006/relationships"}
+    names = set(zf.namelist())
+    sources = (
+        ("word/_rels/document.xml.rels", "DOCX 隱藏超連結"),
+        ("word/_rels/footnotes.xml.rels", "DOCX 註腳隱藏超連結"),
+        ("word/_rels/endnotes.xml.rels", "DOCX 註腳隱藏超連結"),
+    )
+    links: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for rel_path, loc in sources:
+        if rel_path not in names:
+            continue
+        root = ET.fromstring(zf.read(rel_path))
+        for rel in root.findall("rel:Relationship", rel_ns):
+            if rel.attrib.get("TargetMode", "").lower() != "external":
+                continue
+            target = rel.attrib.get("Target", "").strip()
+            if target.lower().startswith(("http://", "https://")) and target not in seen:
+                seen.add(target)
+                links.append((target, loc))
+    return links
+
+
 def load_paper_docx(path: Path) -> PaperDoc:
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
     with zipfile.ZipFile(path, "r") as zf:
         xml_bytes = zf.read("word/document.xml")
         style_names = _load_docx_style_names(zf, ns)
         footnotes = _load_docx_notes(zf, ns)
+        hyperlinks = _load_docx_hyperlinks(zf)
     root = ET.fromstring(xml_bytes)
     body = root.find("w:body", ns)
     if body is None:
-        return PaperDoc(paragraphs=[], headings=[], doc_title="", footnotes=footnotes)
+        return PaperDoc(paragraphs=[], headings=[], doc_title="", footnotes=footnotes, hyperlinks=hyperlinks)
 
     table_texts: list[str] = []
 
@@ -501,6 +528,7 @@ def load_paper_docx(path: Path) -> PaperDoc:
         doc_title=doc_title,
         footnotes=footnotes,
         table_texts=table_texts,
+        hyperlinks=hyperlinks,
     )
 
 
@@ -652,11 +680,56 @@ def reflow_pdf_text(text: str) -> str:
     return "\n".join(out)
 
 
+PDF_URI_LITERAL_RE = re.compile(rb"/URI\s*\(((?:\\.|[^\\()]|\([^()]*\))*)\)")
+PDF_URI_HEX_RE = re.compile(rb"/URI\s*<([0-9A-Fa-f\s]+)>")
+PDF_STREAM_RE = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
+
+
+def _unescape_pdf_literal(raw: bytes) -> str:
+    raw = re.sub(rb"\\\r?\n", b"", raw)
+    raw = re.sub(rb"\\([\\()])", rb"\1", raw)
+    return raw.decode("utf-8", "replace").strip()
+
+
+def extract_pdf_hyperlinks(path: Path) -> list[tuple[str, str]]:
+    """Zero-dependency extractor for PDF /URI annotations (literal, hex, and Flate-compressed streams)."""
+    import zlib
+
+    data = path.read_bytes()
+    chunks = [data]
+    for m in PDF_STREAM_RE.finditer(data):
+        try:
+            dec = zlib.decompress(m.group(1))
+        except zlib.error:
+            continue
+        if b"/URI" in dec:
+            chunks.append(dec)
+
+    links: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for chunk in chunks:
+        for m in PDF_URI_LITERAL_RE.finditer(chunk):
+            url = _unescape_pdf_literal(m.group(1))
+            if url.lower().startswith(("http://", "https://")) and url not in seen:
+                seen.add(url)
+                links.append((url, "PDF 隱藏超連結"))
+        for m in PDF_URI_HEX_RE.finditer(chunk):
+            hex_clean = re.sub(rb"\s+", b"", m.group(1))
+            if len(hex_clean) % 2 == 0:
+                url = bytes.fromhex(hex_clean.decode("ascii")).decode("utf-8", "replace").strip()
+                if url.lower().startswith(("http://", "https://")) and url not in seen:
+                    seen.add(url)
+                    links.append((url, "PDF 隱藏超連結"))
+    return links
+
+
 def load_paper_pdf(path: Path) -> PaperDoc:
     text = extract_pdf_text(path)
     if count_cjk_and_words(text) < 50:
         raise ValueError("PDF 幾乎沒有可擷取文字（可能是掃描影像檔），請改用原始 .docx 或先做 OCR。")
-    return load_paper_text(reflow_pdf_text(text))
+    doc = load_paper_text(reflow_pdf_text(text))
+    doc.hyperlinks = extract_pdf_hyperlinks(path)
+    return doc
 
 
 def load_paper(path: Path) -> PaperDoc:
@@ -1119,11 +1192,11 @@ R3_CONCRETE_ANCHOR_RE = re.compile(
 # R4: Authority stacking & missing own legal analysis
 R4_AUTHORITY_RE = re.compile(
     r"(?:(?:最高法院|最高行政法院|臺灣高等法院|高等法院|臺灣.{1,3}地方法院|地方法院|憲法法庭|智慧財產及商業法院|懲戒法院)?"
-    r"\s*\d{2,3}\s*年度?\s*[^\s，。；、（）()]{1,8}字第\s*\d+\s*號(?:刑事|民事|行政)?(?:判決|裁定)?|"
+    r"\s*\d{2,3}\s*年度?\s*[^\s，。；、（）()]{1,8}字第\s*\d+\s*號(?:刑事|民事|行政)?(?:判決|裁定|判例)?|"
     r"(?:最高法院|最高行政法院|臺灣高等法院|高等法院|地方法院)"
-    r"\s*\d{2,3}\s*(?:台上|台抗|台簡|台非|上字|勞上|訴字|判字|裁字|簡上|易字|矚上)\s*\d+(?:\s*號)?(?:判決|裁定)?|"
+    r"\s*\d{2,3}\s*(?:台上|台抗|台簡|台非|上字|勞上|訴字|判字|裁字|簡上|易字|矚上)\s*\d+(?:\s*號)?(?:判決|裁定|判例)?|"
     r"(?:司法院)?釋字第\s*\d+\s*號(?:解釋)?|"
-    r"(?:\d{2,3}\s*年\s*)?憲判字第\s*\d+\s*號(?:判決)?|"
+    r"(?:憲法法庭\s*)?(?:\d{2,3}\s*年度?\s*)?憲[判裁]字第\s*\d+\s*號(?:判決|裁定)?|"
     r"大法庭(?:裁定)?|"
     r"法律座談會(?:研討結果|意見)?|"
     r"(?:民事|刑事)庭會議決議|庭長法官聯席會議決議|"
@@ -1241,7 +1314,21 @@ R8_MAINLAND_TERMS: dict[str, str] = {
     "資源對接": "資源銜接／整合",
     "民事起訴書": "民事起訴狀（台灣民事當事人遞交法院應稱起訴狀；檢察官刑事方稱起訴書）",
     "罰款": "刑事「罰金」、行政「罰鍰」或契約「違約金」（依法律性質區分）",
+    "訴訟時效": "消滅時效（民法）或追訴權／行刑權時效（刑法）",
+    "過錯責任": "過失責任",
+    "法人代表": "法定代理人／法人代表人",
+    "合同": "契約（台灣法學僅「合同行為」為正式術語）",
+    "數據庫": "資料庫",
+    "信息": "資訊／訊息",
 }
+R8_MAINLAND_TERM_PATTERNS: dict[str, re.Pattern[str]] = {
+    "合同": re.compile(r"合同(?!行為)"),
+    "信息": re.compile(r"信息(?!素)"),
+}
+R8A_QUOTE_AND_BOOK_RE = re.compile(r"「[^」]{1,160}」|『[^』]{1,160}』|《[^》]{1,80}》")
+R8A_PRC_CONTEXT_RE = re.compile(
+    r"(?:中國大陸|中華人民共和國|大陸民法典|大陸刑法|大陸地區|大陸法制|最高人民法院|對岸法制|中國法制|兩岸(?:法制|民法|刑法|比較))"
+)
 R8_CLICHE_PAIR_RE = re.compile(r"(不僅.{1,30}(?:更|也|還)是|不是.{1,25}而是)")
 R8_CLICHE_FILLER_RE = re.compile(r"(值得注意的是|不可否認的是|顯而易見的是|綜上所述|總而言之)")
 R8_CLICHE_OPENER_RE = re.compile(r"^(在.{1,18}的背景下|從.{1,18}的角度來看|隨著.{1,18}的發展)")
@@ -1272,6 +1359,13 @@ R9_FUTURE_POLICY_RE = re.compile(
     r"(?:20\d\d\s*[-–—~至到]\s*20\d\d|預計|目標|計畫|規劃|願景|淨零|減碳|達成|達\s*\d+|施行|展望|前景|政策目標|調適計畫|年前|之前完成)"
 )
 R9_URL_RE = re.compile(r"https?://[^\s<>（）「」『』【】｜，。；、\u4e00-\u9fff]+", re.IGNORECASE)
+R9_AI_URL_TRACKING_RE = re.compile(
+    r"(?:[?&](?:utm_source|ref)=(?:chatgpt(?:\.com)?|openai(?:\.com)?|perplexity(?:\.ai)?|"
+    r"claude(?:\.ai)?|gemini(?:\.google\.com)?|copilot(?:\.microsoft\.com)?)(?:&|$)|"
+    r"https?://(?:chatgpt\.com/share/|claude\.ai/share/|gemini\.google\.com/share/|perplexity\.ai/search/))",
+    re.IGNORECASE,
+)
+R9_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s<>（）「」『』【】｜，。；、\"'\u4e00-\u9fff]+)", re.IGNORECASE)
 R9_ACCESS_DATE_RE = re.compile(r"(瀏覽|檢索|最後瀏覽|查詢日期|accessed|visited)", re.IGNORECASE)
 R9_PAGE_RE = re.compile(r"(頁|p\.\s*\d|pp\.\s*\d|\d+\s*[-–—]\s*\d+)")
 
@@ -1618,16 +1712,26 @@ def _audit_paper_paragraphs(
                 )
 
         # R8A: Mainland China legal/academic slips & Taiwan legal precision traps
+        r8a_text = R8A_QUOTE_AND_BOOK_RE.sub("", p.text)
+        has_prc_ctx = bool(R8A_PRC_CONTEXT_RE.search(p.text))
         for bad_term, tw_term in R8_MAINLAND_TERMS.items():
-            if bad_term in p.text:
+            pat = R8_MAINLAND_TERM_PATTERNS.get(bad_term)
+            matched = bool(pat.search(r8a_text)) if pat is not None else (bad_term in r8a_text)
+            if matched:
+                if has_prc_ctx:
+                    msg = f"用語須校準：「{bad_term}」（本段似涉及中國大陸法制，若為討論對岸制度專詞可保留；若屬台灣脈絡請調整）"
+                    fix = f"若屬台灣法制／一般論述建議改為：{tw_term}；如係刻意援引中國大陸法定用語可略過。"
+                else:
+                    msg = f"用語須校準：「{bad_term}」（大陸用語或未區分台灣法律精確術語）"
+                    fix = f"建議調整為：{tw_term}。"
                 add(
                     Finding(
                         rule_id="R8A",
                         severity="WARN",
                         location=loc,
-                        message=f"用語須校準：「{bad_term}」（大陸用語或未區分台灣法律精確術語）",
+                        message=msg,
                         excerpt=trim_excerpt(p.text),
-                        fix=f"建議調整為：{tw_term}。",
+                        fix=fix,
                     )
                 )
 
@@ -2014,6 +2118,44 @@ def _audit_paper_citations_and_hierarchy(doc: PaperDoc, add: object) -> None:
                 message="同份報告混用「壹、貳、參」與「第一章、第二章」兩種一級標題體系",
                 excerpt="／".join(non_ref_headings[:4]),
                 fix="全篇統一採用一套台灣學術標題層級（如：壹、一、（一）、1、（1）或 第一章、第一節）。",
+            )
+        )
+
+    ai_tracked: list[tuple[str, str]] = []
+    seen_ai: set[str] = set()
+
+    def _collect_ai_url(raw_url: str, loc: str) -> None:
+        cleaned = raw_url.rstrip(".,;。)）]>」』")
+        if cleaned and cleaned not in seen_ai and R9_AI_URL_TRACKING_RE.search(cleaned):
+            seen_ai.add(cleaned)
+            ai_tracked.append((cleaned, loc))
+
+    for p in doc.paragraphs:
+        loc = f"{p.section_title} > 第{p.index}段"
+        for m_u in R9_URL_RE.finditer(p.text):
+            _collect_ai_url(m_u.group(0), loc)
+    for fn_idx, fn_text in enumerate(doc.footnotes, start=1):
+        for m_u in R9_URL_RE.finditer(fn_text):
+            _collect_ai_url(m_u.group(0), f"註腳 #{fn_idx}")
+    for tbl_idx, tbl_text in enumerate(doc.table_texts, start=1):
+        for m_u in R9_URL_RE.finditer(tbl_text):
+            _collect_ai_url(m_u.group(0), f"表格 #{tbl_idx}")
+    for href, loc in doc.hyperlinks:
+        _collect_ai_url(href, loc)
+
+    if ai_tracked:
+        sample_url, sample_loc = ai_tracked[0]
+        add(
+            Finding(
+                rule_id="R9D",
+                severity="WARN",
+                location=f"網路來源超連結（{sample_loc}）",
+                message=(
+                    f"偵測到 {len(ai_tracked)} 筆連結含 AI 來源追蹤參數或分享網址"
+                    "（僅提醒核對一手來源，不代表代寫）"
+                ),
+                excerpt=trim_excerpt(sample_url, 120),
+                fix="建議移除追蹤參數、親自開啟原始頁面確認引註內容為真，並留意課程的 AI 使用揭露規定。",
             )
         )
 
@@ -2602,6 +2744,13 @@ def format_drill_report(target_label: str, plan: dict[str, object]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _clean_doi(raw: str) -> str:
+    cleaned = raw.rstrip(".,;。）]>」』")
+    while cleaned.endswith(")") and cleaned.count(")") > cleaned.count("("):
+        cleaned = cleaned[:-1]
+    return cleaned
+
+
 def extract_citations_inventory(doc: PaperDoc) -> dict[str, object]:
     authorities: list[dict[str, str]] = []
     seen_auth: set[str] = set()
@@ -2609,8 +2758,18 @@ def extract_citations_inventory(doc: PaperDoc) -> dict[str, object]:
     seen_statutes: set[str] = set()
     bibliography: list[dict[str, str]] = []
     seen_bib: set[str] = set()
+    dois: list[dict[str, str]] = []
+    seen_dois: set[str] = set()
     urls: list[dict[str, object]] = []
     seen_urls: set[str] = set()
+
+    def scan_dois(text: str, loc: str) -> None:
+        for m_doi in R9_DOI_RE.finditer(text):
+            cleaned_doi = _clean_doi(m_doi.group(1))
+            key = cleaned_doi.lower()
+            if cleaned_doi and key not in seen_dois:
+                seen_dois.add(key)
+                dois.append({"doi": cleaned_doi, "location": loc})
 
     def scan_text(text: str, loc: str) -> None:
         for auth in R4_AUTHORITY_RE.findall(text):
@@ -2628,6 +2787,7 @@ def extract_citations_inventory(doc: PaperDoc) -> dict[str, object]:
             if cleaned_fst and cleaned_fst not in seen_statutes:
                 seen_statutes.add(cleaned_fst)
                 statutes.append({"statute": cleaned_fst, "location": loc})
+        scan_dois(text, loc)
         for m_url in R9_URL_RE.finditer(text):
             raw_url = m_url.group(0).rstrip(".,;。)）]>」』")
             if raw_url and raw_url not in seen_urls:
@@ -2637,6 +2797,7 @@ def extract_citations_inventory(doc: PaperDoc) -> dict[str, object]:
                         "url": raw_url,
                         "location": loc,
                         "has_access_date": bool(R9_ACCESS_DATE_RE.search(text)),
+                        "has_ai_tracking": bool(R9_AI_URL_TRACKING_RE.search(raw_url)),
                     }
                 )
 
@@ -2663,6 +2824,20 @@ def extract_citations_inventory(doc: PaperDoc) -> dict[str, object]:
         for row_text in tbl_text.splitlines():
             if row_text.strip():
                 scan_text(row_text, loc)
+
+    for href, loc in doc.hyperlinks:
+        cleaned_href = href.rstrip(".,;。)）]>」』")
+        scan_dois(cleaned_href, loc)
+        if cleaned_href and cleaned_href not in seen_urls:
+            seen_urls.add(cleaned_href)
+            urls.append(
+                {
+                    "url": cleaned_href,
+                    "location": loc,
+                    "has_access_date": False,
+                    "has_ai_tracking": bool(R9_AI_URL_TRACKING_RE.search(cleaned_href)),
+                }
+            )
 
     non_ref = [p for p in doc.paragraphs if p.section_role != "references"]
     _, detected_jurs, outliers = _scan_foreign_jurisdictions(non_ref, doc.footnotes, doc.table_texts)
@@ -2691,13 +2866,16 @@ def extract_citations_inventory(doc: PaperDoc) -> dict[str, object]:
             "authorities": len(authorities),
             "statutes": len(statutes),
             "bibliography": len(bibliography),
+            "dois": len(dois),
             "urls": len(urls),
             "urls_missing_access_date": sum(1 for u in urls if not u["has_access_date"]),
+            "urls_with_ai_tracking": sum(1 for u in urls if u["has_ai_tracking"]),
             "foreign_jurisdictions": len(foreign_jurisdictions),
         },
         "authorities": authorities,
         "statutes": statutes,
         "bibliography": bibliography,
+        "dois": dois,
         "urls": urls,
         "foreign_jurisdictions": foreign_jurisdictions,
     }
@@ -2711,8 +2889,9 @@ def format_citations_report(target: str, inv: dict[str, object]) -> str:
         f"Target : {target}",
         (
             f"Summary: 裁判／法源 {counts['authorities']} 項 | 條文 {counts['statutes']} 項 | "
-            f"參考文獻／註腳書目 {counts['bibliography']} 筆 | 網址 {counts['urls']} 筆"
-            f"（缺瀏覽日 {counts['urls_missing_access_date']} 筆）| 外國法制 {counts['foreign_jurisdictions']} 項"
+            f"參考文獻／註腳書目 {counts['bibliography']} 筆 | DOI {counts['dois']} 筆 | "
+            f"網址 {counts['urls']} 筆（缺瀏覽日 {counts['urls_missing_access_date']} 筆）| "
+            f"外國法制 {counts['foreign_jurisdictions']} 項"
         ),
         "Note   : 本清單供作者交稿前或教師／口委初篩時逐筆查核真偽與現行效力（防 AI 幻覺）；切勿僅憑自動化規則標記直接認定抄襲或代寫。",
     ]
@@ -2738,13 +2917,21 @@ def format_citations_report(target: str, inv: dict[str, object]) -> str:
         for i, b in enumerate(bib, start=1):
             lines.append(f"[ ] {i}. {b['entry']}（{b['location']}）")
 
+    doi_list = inv["dois"]
+    if isinstance(doi_list, list) and doi_list:
+        lines.append("")
+        lines.append("--- 學術 DOI ---")
+        for i, d in enumerate(doi_list, start=1):
+            lines.append(f"[ ] {i}. {d['doi']}（{d['location']}）")
+
     url_list = inv["urls"]
     if isinstance(url_list, list) and url_list:
         lines.append("")
         lines.append("--- 網路來源網址 ---")
         for i, u in enumerate(url_list, start=1):
             flag = "已標瀏覽日" if u["has_access_date"] else "缺瀏覽日"
-            lines.append(f"[ ] {i}. {u['url']}（{flag}｜{u['location']}）")
+            ai_tag = "｜含 AI 來源參數，請核對一手頁面" if u.get("has_ai_tracking") else ""
+            lines.append(f"[ ] {i}. {u['url']}（{flag}{ai_tag}｜{u['location']}）")
 
     fjs = inv["foreign_jurisdictions"]
     if isinstance(fjs, list) and fjs:

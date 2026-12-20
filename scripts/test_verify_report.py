@@ -1628,6 +1628,207 @@ class PdfInputTests(unittest.TestCase):
             uk_drill = [j for j in plan["foreign_jurisdictions"] if j["jurisdiction"] == "英美／歐盟法"]
             self.assertTrue(uk_drill and uk_drill[0]["has_original_anchor"])
 
+    def test_hidden_hyperlinks_docx_pdf_and_r9d_tracking_reminder(self) -> None:
+        from unittest import mock
+        import zlib
+
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            # 1. DOCX with hidden external hyperlinks in document.xml.rels and footnotes.xml.rels
+            docx_path = t / "hidden_links.docx"
+            build_minimal_docx(
+                docx_path,
+                [
+                    ("Heading1", "壹、緒論", False),
+                    (None, "本文檢討個人資料保護法第20條之實務見解與公開來源。", False),
+                    ("Heading1", "貳、結論", False),
+                    (None, "綜合以上分析，應補強相關告知程序。", False),
+                ],
+            )
+            doc_rels = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+                'Target="https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=B0000001&amp;utm_source=chatgpt.com" TargetMode="External"/>'
+                '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+                'Target="https://doi.org/10.1016/j.clsr.2024.105999" TargetMode="External"/>'
+                '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+                'Target="mailto:test@example.org" TargetMode="External"/>'
+                "</Relationships>"
+            )
+            fn_rels = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+                'Target="https://example.org/footnote-hidden" TargetMode="External"/>'
+                "</Relationships>"
+            )
+            with zipfile.ZipFile(docx_path, "a") as zf:
+                zf.writestr("word/_rels/document.xml.rels", doc_rels)
+                zf.writestr("word/_rels/footnotes.xml.rels", fn_rels)
+
+            doc_dx = self.vr.load_paper(docx_path)
+            self.assertEqual(len(doc_dx.hyperlinks), 3)
+            inv_dx = self.vr.extract_citations_inventory(doc_dx)
+            url_map = {u["url"]: u for u in inv_dx["urls"]}
+            self.assertIn("https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=B0000001&utm_source=chatgpt.com", url_map)
+            self.assertTrue(
+                url_map["https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=B0000001&utm_source=chatgpt.com"]["has_ai_tracking"]
+            )
+            self.assertEqual(url_map["https://example.org/footnote-hidden"]["location"], "DOCX 註腳隱藏超連結")
+            self.assertEqual([d["doi"] for d in inv_dx["dois"]], ["10.1016/j.clsr.2024.105999"])
+            cit_txt = self.vr.format_citations_report(str(docx_path), inv_dx)
+            self.assertIn("--- 學術 DOI ---", cit_txt)
+            self.assertIn("含 AI 來源參數，請核對一手頁面", cit_txt)
+
+            findings_dx, _ = self.vr.audit_paper(doc_dx, {"zh", "en"}, set(), profile="law")
+            r9d_dx = [f for f in findings_dx if f.rule_id == "R9D"]
+            self.assertEqual(len(r9d_dx), 1)
+            self.assertEqual(r9d_dx[0].severity, "WARN")
+            self.assertIn("不代表代寫", r9d_dx[0].message)
+            self.assertIn("AI 使用揭露規定", r9d_dx[0].fix)
+
+            # 2. PDF with literal (/URI (...)), escaped parens, hex (/URI <...>), Flate-compressed ObjStm, and non-zlib stream
+            pdf_path = t / "hidden_links.pdf"
+            hex_url = "https://example.org/hex-link".encode("ascii").hex().encode("ascii")
+            comp_objstm = zlib.compress(b"<</S /URI /URI (https://example.org/compressed-objstm)>>")
+            pdf_bytes = (
+                b"%PDF-1.5\n"
+                b"1 0 obj <</Type /Annot /Subtype /Link /A <</S /URI /URI (https://example.org/src?utm_source=perplexity)>> >> endobj\n"
+                b"2 0 obj <</S /URI /URI (https://en.wikipedia.org/wiki/Law_\\(Taiwan\\))>> endobj\n"
+                b"3 0 obj <</S /URI /URI <" + hex_url + b">>> endobj\n"
+                b"4 0 obj <</Filter /FlateDecode>>\nstream\n" + comp_objstm + b"\nendstream\nendobj\n"
+                b"5 0 obj\nstream\nnot-zlib-binary-bytes\nendstream\nendobj\n"
+            )
+            pdf_path.write_bytes(pdf_bytes)
+            body_text = "壹、緒論\n" + "本文檢討個人資料保護法第二十條目的外利用與實務見解，並說明合理審查基準。\n" * 4
+            with mock.patch.object(self.vr, "extract_pdf_text", return_value=body_text):
+                doc_pdf = self.vr.load_paper(pdf_path)
+            extracted_urls = [u for u, _ in doc_pdf.hyperlinks]
+            self.assertEqual(
+                extracted_urls,
+                [
+                    "https://example.org/src?utm_source=perplexity",
+                    "https://en.wikipedia.org/wiki/Law_(Taiwan)",
+                    "https://example.org/hex-link",
+                    "https://example.org/compressed-objstm",
+                ],
+            )
+            findings_pdf, _ = self.vr.audit_paper(doc_pdf, {"zh", "en"}, set(), profile="law")
+            self.assertIn("R9D", {f.rule_id for f in findings_pdf if f.severity == "WARN"})
+
+            # 3. Anti-false-positive: normal UTM params & citing OpenAI/ChatGPT official pages must NOT trigger R9D
+            clean_docx = t / "clean_urls.docx"
+            build_minimal_docx(
+                clean_docx,
+                [
+                    ("Heading1", "壹、人工智慧法制資料來源", False),
+                    (None, "本文參考 OpenAI 研究報告 https://openai.com/research/gpt-4 與 https://chatgpt.com 官方說明。", False),
+                    (None, "另參新聞報導 https://example.org/news?utm_source=google&utm_medium=cpc（最後瀏覽日：2025/05/01）。", False),
+                ],
+                tables=[[["表格連結", "https://example.org/table?utm_source=newsletter"]]],
+            )
+            with zipfile.ZipFile(clean_docx, "a") as zf:
+                zf.writestr(
+                    "word/footnotes.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                    '<w:footnote w:id="1"><w:p><w:r><w:t>參見 https://example.org/fn?ref=homepage</w:t></w:r></w:p></w:footnote>'
+                    "</w:footnotes>",
+                )
+            doc_clean = self.vr.load_paper(clean_docx)
+            inv_clean = self.vr.extract_citations_inventory(doc_clean)
+            # Precondition: URLs from body, footnote, and table were all scanned
+            self.assertGreaterEqual(inv_clean["counts"]["urls"], 5)
+            self.assertEqual(inv_clean["counts"]["urls_with_ai_tracking"], 0)
+            findings_clean, _ = self.vr.audit_paper(doc_clean, {"zh", "en"}, set(), profile="law")
+            self.assertNotIn("R9D", {f.rule_id for f in findings_clean})
+
+            # Bodyless DOCX still returns empty PaperDoc cleanly without crashing
+            empty_docx = t / "nobody.docx"
+            with zipfile.ZipFile(empty_docx, "w") as zf:
+                zf.writestr(
+                    "word/document.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>',
+                )
+            self.assertEqual(self.vr.load_paper(empty_docx).paragraphs, [])
+
+    def test_r4_constitutional_ruling_precedent_and_doi_citations(self) -> None:
+        md = (
+            "# 憲法訴訟與實務見解分析\n\n"
+            "## 壹、實務整理\n\n"
+            "本段並列憲法法庭 112 年憲裁字第 45 號裁定、憲裁字第 12 號與最高法院 70 年台上字第 1234 號判例，"
+            "另參最高法院 68 台上 321 號判例。\n\n"
+            "## 參考文獻\n\n"
+            "Smith, J. (2024). AI Liability. Journal of Law, 12(1), 1-20. doi: 10.1093/idpl/ipab012.\n\n"
+            "Lee, K. (2023). Empirical Study (10.1038/s41586-023-06291-2) and legacy 10.1002/(SICI)1097-0258(1998)。\n\n"
+            "註：樣本比例為 10.5% / 20% 並非 DOI。\n"
+        )
+        doc = self.vr.load_paper_text(md)
+        inv = self.vr.extract_citations_inventory(doc)
+        auth_names = [a["authority"] for a in inv["authorities"]]
+        self.assertIn("憲法法庭 112 年憲裁字第 45 號裁定", auth_names)
+        self.assertIn("憲裁字第 12 號", auth_names)
+        self.assertIn("最高法院 70 年台上字第 1234 號判例", auth_names)
+        self.assertIn("最高法院 68 台上 321 號判例", auth_names)
+
+        doi_names = [d["doi"] for d in inv["dois"]]
+        self.assertEqual(
+            doi_names,
+            [
+                "10.1093/idpl/ipab012",
+                "10.1038/s41586-023-06291-2",
+                "10.1002/(SICI)1097-0258(1998)",
+            ],
+        )
+
+        # R4A recognizes 憲裁字 + 判例 in authority-stacking paragraph
+        findings, _ = self.vr.audit_paper(doc, {"zh", "en"}, set(), profile="law")
+        self.assertIn("R4A", {f.rule_id for f in findings if f.severity == "BLOCK"})
+
+    def test_r8a_expanded_terms_quotes_and_prc_context_annotation(self) -> None:
+        # 1. Normal TW prose with all 6 newly added terms -> all 6 WARN without PRC context note
+        bad_md = (
+            "## 壹、本文\n\n"
+            "本案涉及訴訟時效、過錯責任、法人代表權限與勞動合同爭議，且當事人未經授權存取數據庫內個人信息。\n"
+        )
+        doc_bad = self.vr.load_paper_text(bad_md)
+        findings_bad, _ = self.vr.audit_paper(doc_bad, {"zh", "en"}, set(), profile="law")
+        r8a_bad = [f for f in findings_bad if f.rule_id == "R8A"]
+        self.assertEqual(len(r8a_bad), 6, msg=r8a_bad)
+        for term in ("訴訟時效", "過錯責任", "法人代表", "合同", "數據庫", "信息"):
+            self.assertTrue(any(term in f.message for f in r8a_bad), msg=f"Missing {term} in {r8a_bad}")
+        self.assertTrue(all("中國大陸法制" not in f.message for f in r8a_bad))
+
+        # 2. Anti-FP hard exclusions: 合同行為, 信息素, and quoted/book-title citations must NOT trigger R8A
+        safe_md = (
+            "## 壹、本文\n\n"
+            "王澤鑑指出社團設立屬合同行為而非契約行為，生物學上另有信息素概念；"
+            "另如《中華人民共和國合同法》條文與「訴訟時效與過錯責任」、『數據庫信息』等原文引述皆應保留原貌。\n"
+        )
+        doc_safe = self.vr.load_paper_text(safe_md)
+        # Precondition: body paragraph entered and contains the raw substrings
+        self.assertEqual(len(doc_safe.paragraphs), 1)
+        self.assertIn("合同行為", doc_safe.paragraphs[0].text)
+        self.assertIn("訴訟時效", doc_safe.paragraphs[0].text)
+        findings_safe, _ = self.vr.audit_paper(doc_safe, {"zh", "en"}, set(), profile="law")
+        self.assertEqual([f for f in findings_safe if f.rule_id == "R8A"], [])
+
+        # 3. PRC legal context: still WARN (no silent miss) with explicit annotation so user decides
+        prc_md = (
+            "## 壹、兩岸法制比較\n\n"
+            "中國大陸民法典就訴訟時效與過錯責任之規範架構，與我國現行民法消滅時效規定有所不同。\n"
+        )
+        doc_prc = self.vr.load_paper_text(prc_md)
+        findings_prc, _ = self.vr.audit_paper(doc_prc, {"zh", "en"}, set(), profile="law")
+        r8a_prc = [f for f in findings_prc if f.rule_id == "R8A"]
+        self.assertEqual(len(r8a_prc), 2, msg=r8a_prc)
+        for f in r8a_prc:
+            self.assertEqual(f.severity, "WARN")
+            self.assertIn("本段似涉及中國大陸法制", f.message)
+            self.assertIn("可略過", f.fix)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
