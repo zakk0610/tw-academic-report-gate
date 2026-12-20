@@ -7,7 +7,7 @@
 ## 快速使用（AI 聊天視窗）
 
 1. 點本頁右上角綠色 **`Code`** → **`Download ZIP`** 下載。
-2. 打開 ChatGPT、Claude 或 Gemini，上傳 `.zip` 與你的報告或簡報（支援 Word `.docx`、`.pdf`、簡報 `.pptx`，以及 `.md`／`.txt`）。
+2. 打開 ChatGPT、Claude 或 Gemini，上傳 `.zip` 與你的報告或簡報（支援 Word `.docx`、簡報 `.pptx`、`.pdf` 報告與簡報，以及 `.md`／`.txt`）。
    - *註：若介面不能直接傳 `.zip`（如部分 Gemini 介面），請先解壓縮，改傳 [`SKILL.md`](SKILL.md)、[`scripts/verify_report.py`](scripts/verify_report.py)、`references/` 資料夾內的檔案，以及你的報告或簡報。*
 3. 看你的需求挑一段貼上送出（若只想直接上傳檔案，也可以只說「請照 SKILL.md 開始」，AI 會先問一次模式與領域）：
    - *若會德文／日文、改走社科標準，或報告時間不是 20 分鐘，貼上後改掉【】內的字即可。*
@@ -86,8 +86,9 @@ python3 -B scripts/test_verify_report.py
 python3 -B scripts/check_coverage.py
 ```
 
+- 開發與測試規範（含防誤報測試與覆蓋閘門要求）：[CONTRIBUTING.md](CONTRIBUTING.md)
 - 選配台灣法源查證 MCP（非必要）：[lawchat-oss/mcp-taiwan-legal-db](https://github.com/lawchat-oss/mcp-taiwan-legal-db)（MIT）
-- 檔案結構：`SKILL.md`、`scripts/verify_report.py`、`scripts/lint_docs.py`、`scripts/test_verify_report.py`、`scripts/check_coverage.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`、`docs/student-law-100-ai-study.md`、`docs/development-report.md`
+- 檔案結構：`SKILL.md`、`CONTRIBUTING.md`、`scripts/verify_report.py`、`scripts/lint_docs.py`、`scripts/test_verify_report.py`、`scripts/check_coverage.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`、`docs/student-law-100-ai-study.md`、`docs/development-report.md`
 
 </details>
 

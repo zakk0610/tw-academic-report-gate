@@ -22,7 +22,7 @@ description: 台灣法律／社會科學報告與口頭簡報的自檢、書目�
 
 ## 模式切換（依使用者意圖進入對應模式）
 
-- **模式 A｜學生報告與簡報自檢（預設）**：檢查、修訂報告（`.md`/`.txt`/`.docx`/`.pdf`）或簡報（`.pptx`/`.md`/`.txt`）→ 執行下方「模式 A」流程。
+- **模式 A｜學生報告與簡報自檢（預設）**：檢查、修訂報告（`.md`/`.txt`/`.docx`/`.pdf`）或簡報（`.pptx`/`.pdf`/`.md`/`.txt`）→ 執行下方「模式 A」流程。
 - **模式 B｜教授／助教初篩與約談出題（唯讀）**：使用者說「我是老師／助教」「幫我初篩學生報告」「出約談追問題」→ 執行下方「模式 B」流程。
 - **模式 C｜教授口試模擬演練**：使用者說「教授口試模擬演練」「口試模擬模式」「模擬口試」「口試演練」「出題考我」「練習回答教授提問」→ 立即跳至下方「模式 C」並讀取 [references/oral-defense-drill.md](references/oral-defense-drill.md)。
 
@@ -72,11 +72,11 @@ python3 scripts/verify_report.py citations <報告路徑>
 ```
 - 抽出全篇引用的裁判字號、法條條文、參考文獻／學術註腳、網址（含是否缺瀏覽日）與外國法制，供作者交稿前逐筆回原資料庫核對真偽與現行效力。
 
-### 步驟 3｜簡報與時間配比驗證（`.pptx` / `.md` / `.txt`）
+### 步驟 3｜簡報與時間配比驗證（`.pptx` / `.pdf` / `.md` / `.txt`）
 ```bash
 python3 scripts/verify_report.py slides <簡報路徑> --minutes 20 --paper <報告路徑>
 ```
-- 依實際分配時間調整 `--minutes`（須 ≥ 1，如 `15`、`20`、`30`），修正所有 `BLOCK` 後**重跑直到 `Status : PASS`**。
+- 依實際分配時間調整 `--minutes`（須 ≥ 1，如 `15`、`20`、`30`）；PDF 簡報因不含備忘稿欄位會自動略過 `R5C`。修正所有 `BLOCK` 後**重跑直到 `Status : PASS`**。
 
 ### 步驟 4｜交稿前教授盲審或進入模式 C 演練
 腳本全部 `PASS` 後，可依 [references/adversarial-audit.md](references/adversarial-audit.md) 完成交稿前教授盲審清單，或詢問使用者是否進入「模式 C｜教授口試模擬演練」。
@@ -121,7 +121,7 @@ python3 scripts/verify_report.py slides <簡報路徑> --minutes 20 --paper <報
 | `R5A–R5F` | 簡報直抄原文、過密與超時配比 | BLOCK / WARN | 查單頁字密（比較表不誤算條列點）、抄回原文（豁免引號內條文／判決原文）、缺備忘稿、背景頁（>25% WARN／>35% BLOCK）、缺架構或結論、講稿超時、抽象標題 |
 | `R6A/R6B` | 結論出現研究限制 | BLOCK（`law`） / 豁免（`social`） | 法學報告研究限制一律放「緒論／研究範圍與限制」；社科實證允許結論交代研究限制 |
 | `R7A/R7B/R7C` | 無法查核的外文翻譯與離題比較法 | BLOCK / WARN | 核對 `--readable-langs`、正文或註腳二手轉引標註、選樣正當性與原文錨點 |
-| `R8A–R8E` | 大陸用語、術語誤用、AI 套語、條列正文與標題破綻 | `R8A/B/E` WARN；`R8C` BLOCK；`R8D` `law` BLOCK（豁免案例／附論）／`social` WARN | 校準台灣法律用語、刪 AI 填充詞與套語、禁簡報條列體、避章節標題冒號與主標題套板尾綴 |
+| `R8A–R8E` | 大陸用語、術語誤用、AI 套語、條列正文與標題破綻 | `R8A/B/E` WARN；`R8C` BLOCK；`R8D` `law` BLOCK（豁免案例／圖表／摘要）／`social` WARN | 校準台灣法律用語、刪 AI 填充詞與套語、禁簡報條列體、避章節標題冒號與主標題套板尾綴 |
 | `R9A–R9C` | 異常書目年份、缺查證錨點與標題層級混用 | `R9A` BLOCK / `R9B/C` WARN | 擋下正文／註腳／書目異常或未來出版年（排除歷史文獻年分）；補瀏覽日與期刊頁碼；統一標題序號體系 |
 
 ### 依需要載入的參考文件
@@ -133,14 +133,3 @@ python3 scripts/verify_report.py slides <簡報路徑> --minutes 20 --paper <報
 ### 選配法源查證工具（非必要）
 - 若環境已掛載台灣法律資料庫 MCP（如 `mcp-taiwan-legal-db`），撰稿前應先查證條文現行效力與判決歷審狀態。
 - 撰寫**法學學術報告正文**時，避免混用律師意見書／實務備忘錄常見的「結論先行」寫作模板，以免與 `R1` 衝突。
-
----
-
-## 腳本自測（修改規則後必跑）
-```bash
-python3 -B scripts/lint_docs.py
-python3 -B scripts/test_verify_report.py
-python3 -B scripts/check_coverage.py
-```
-- **防誤報測試必驗前置條件**：撰寫「不應觸發某規則」的回歸測試時，禁止只斷言 `BLOCK == []`，須同步驗證該規則的進入門檻已滿足（如測 `R4C` 須確認 `body_paragraphs >= 4` 與 `analysis_paragraphs >= 1`），避免條件沒進去造成假通過。
-- **順手微調必補測試與跑覆蓋閘門**：測試全綠後若再微調邏輯，必須補上對應正反例並通過 [scripts/check_coverage.py](scripts/check_coverage.py)（要求所有異動可執行語句與 29 條規則碼全數命中）。

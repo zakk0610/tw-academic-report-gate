@@ -30,27 +30,46 @@ def run_cli(*args: str) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def build_minimal_docx(path: Path, blocks: list[tuple[str | None, str, bool]]) -> None:
-    """Create a valid minimal .docx where each block is (style_name, text, is_bullet)."""
-    p_xml: list[str] = []
-    for style, text, is_bullet in blocks:
-        esc = (
+def build_minimal_docx(
+    path: Path,
+    blocks: list[tuple[str | None, str, bool]],
+    tables: list[list[list[str]]] | None = None,
+) -> None:
+    """Create a valid minimal .docx where each block is (style_name, text, is_bullet) and optional tables are rows of cells."""
+    def esc(text: str) -> str:
+        return (
             text.replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
         )
+
+    body_xml: list[str] = []
+    for style, text, is_bullet in blocks:
         ppr_parts: list[str] = []
         if style:
             ppr_parts.append(f'<w:pStyle w:val="{style}"/>')
         if is_bullet:
             ppr_parts.append('<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>')
         ppr = f"<w:pPr>{''.join(ppr_parts)}</w:pPr>" if ppr_parts else ""
-        p_xml.append(f"<w:p>{ppr}<w:r><w:t>{esc}</w:t></w:r></w:p>")
+        body_xml.append(f"<w:p>{ppr}<w:r><w:t>{esc(text)}</w:t></w:r></w:p>")
+
+    for tbl in tables or []:
+        tr_xml: list[str] = []
+        for row in tbl:
+            tc_xml: list[str] = []
+            for cell in row:
+                cell_ps = "".join(
+                    f"<w:p><w:r><w:t>{esc(part)}</w:t></w:r></w:p>"
+                    for part in cell.splitlines()
+                ) or "<w:p/>"
+                tc_xml.append(f"<w:tc>{cell_ps}</w:tc>")
+            tr_xml.append(f"<w:tr>{''.join(tc_xml)}</w:tr>")
+        body_xml.append(f"<w:tbl>{''.join(tr_xml)}</w:tbl>")
 
     doc_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-        f"<w:body>{''.join(p_xml)}</w:body>"
+        f"<w:body>{''.join(body_xml)}</w:body>"
         "</w:document>"
     )
     with zipfile.ZipFile(path, "w") as zf:
@@ -1268,6 +1287,346 @@ class PdfInputTests(unittest.TestCase):
         self.assertIn("GDPR Article 17", out)
         with self.assertRaises(ValueError):
             self.vr.load_paper(Path("x.rtf"))
+
+    def test_r8d_figure_table_abstract_exemptions_and_ai_block(self) -> None:
+        exempt_headings = [
+            "圖1：各年度案件統計",
+            "圖 1-2：流程對照",
+            "圖一: 系統架構",
+            "表2：各國法制比較",
+            "附圖一：審查流程",
+            "附表二: 裁判整理",
+            "摘要：本文檢討個人資料保護法之適用範圍",
+            "關鍵詞：個人資料、比例原則",
+            "關鍵字: 平台勞工、從屬性",
+        ]
+        ai_headings = [
+            "貳、人工智慧監管：挑戰與對策",
+            "圖利罪：構成要件之檢討",
+            "表見代理：要件與效果",
+            "關鍵爭點：演算法透明義務",
+        ]
+        exempt_md = "# 測試報告\n\n" + "\n\n".join(
+            f"## {h}\n本段說明該部分之制度背景與具體條文分析，並說明本文之檢討立場。"
+            for h in exempt_headings
+        )
+        doc_ok = self.vr.load_paper_text(exempt_md)
+        # Precondition: every exempt heading actually entered doc.headings and contains a colon
+        self.assertEqual([h.title for h in doc_ok.headings], exempt_headings)
+        for h in doc_ok.headings:
+            self.assertTrue(
+                self.vr.R8_HEADING_COLON_RE.search(h.title),
+                msg=f"Precondition failed: heading should contain colon: {h.title}",
+            )
+        findings_ok, _ = self.vr.audit_paper(doc_ok, {"zh", "en"}, set(), profile="law")
+        r8d_ok = [f for f in findings_ok if f.rule_id == "R8D"]
+        self.assertEqual(r8d_ok, [], msg=f"Legitimate captions/abstract should not trigger R8D: {r8d_ok}")
+
+        ai_md = "# 測試報告\n\n" + "\n\n".join(
+            f"## {h}\n本段說明相關規範爭議與本文之檢討理由。"
+            for h in ai_headings
+        )
+        doc_bad = self.vr.load_paper_text(ai_md)
+        self.assertEqual([h.title for h in doc_bad.headings], ai_headings)
+        findings_bad, _ = self.vr.audit_paper(doc_bad, {"zh", "en"}, set(), profile="law")
+        r8d_bad = [f for f in findings_bad if f.rule_id == "R8D" and f.severity == "BLOCK"]
+        self.assertEqual(
+            [f.excerpt for f in r8d_bad],
+            ai_headings,
+            msg=f"AI colon headings and near-misses must still BLOCK under law profile: {r8d_bad}",
+        )
+
+    def test_doctor_pdf_backend_reporting(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        def run_doc() -> tuple[int, str]:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = self.vr.run_doctor()
+            return code, buf.getvalue()
+
+        # Case 1: pdftotext + pypdf available
+        with mock.patch("shutil.which", return_value="/usr/bin/pdftotext"), mock.patch(
+            "importlib.util.find_spec",
+            side_effect=lambda name: object() if name == "pypdf" else None,
+        ):
+            code, out = run_doc()
+        self.assertEqual(code, 0)
+        self.assertIn("[OK] pdf_backend: pdftotext, pypdf", out)
+        self.assertIn("Status: READY", out)
+
+        # Case 2: fallback Python backends only (PyPDF2 + pdfplumber)
+        with mock.patch("shutil.which", return_value=None), mock.patch(
+            "importlib.util.find_spec",
+            side_effect=lambda name: object() if name in {"PyPDF2", "pdfplumber"} else None,
+        ):
+            code, out = run_doc()
+        self.assertEqual(code, 0)
+        self.assertIn("[OK] pdf_backend: PyPDF2, pdfplumber", out)
+        self.assertIn("Status: READY", out)
+
+        # Case 3: no PDF backend installed -> [INFO] hint, still READY with exit code 0
+        with mock.patch("shutil.which", return_value=None), mock.patch(
+            "importlib.util.find_spec", return_value=None
+        ):
+            code, out = run_doc()
+        self.assertEqual(code, 0)
+        self.assertIn("[INFO] pdf_backend: none", out)
+        self.assertIn(".txt/.docx", out)
+        self.assertNotIn("[FAIL]", out)
+        self.assertIn("Status: READY", out)
+
+    def test_reflow_strips_repeated_pdf_headers_and_footers(self) -> None:
+        raw = (
+            "台灣法學評論 1\n"
+            "壹、緒論\n"
+            "本文檢討個人資料保護法第20條之目的外利用，並分析行政機關\n"
+            "國立臺灣大學法律學院期中報告\n"
+            "- 1 -\n"
+            "\f台灣法學評論 2\n"
+            "之合理利用範圍與比例原則審查基準。\n"
+            "國立臺灣大學法律學院期中報告\n"
+            "- 2 -\n"
+            "\f台灣法學評論 3\n"
+            "貳、本文\n"
+            "實務見解認為應衡酌蒐集目的與公益關聯，避免過度侵害資訊隱私。\n"
+            "國立臺灣大學法律學院期中報告\n"
+            "- 3 -\n"
+            "\f台灣法學評論 4\n"
+            "參、結論\n"
+            "綜合以上分析，應強化目的外利用之事前評估與事後救濟機制。\n"
+            "國立臺灣大學法律學院期中報告\n"
+            "- 4 -\n\f"
+        )
+        out = self.vr.reflow_pdf_text(raw)
+        self.assertNotIn("台灣法學評論", out)
+        self.assertNotIn("國立臺灣大學法律學院期中報告", out)
+        self.assertIn("並分析行政機關之合理利用範圍與比例原則審查基準。", out)
+        doc = self.vr.load_paper_text(out)
+        self.assertEqual([h.title for h in doc.headings], ["壹、緒論", "貳、本文", "參、結論"])
+
+        # Anti-false-positive: unique first/last lines across 4 pages must NOT be stripped
+        unique_pages = "\f".join(
+            f"第{i}頁獨立首句說明規範背景。\n第{i}頁獨立尾句呈現分析結果。" for i in range(1, 5)
+        )
+        out_unique = self.vr.reflow_pdf_text(unique_pages)
+        for i in range(1, 5):
+            self.assertIn(f"第{i}頁獨立首句說明規範背景。", out_unique)
+            self.assertIn(f"第{i}頁獨立尾句呈現分析結果。", out_unique)
+
+        # Anti-false-positive: <3 pages must NOT strip matching lines
+        two_pages = "固定抬頭\n第一段內容說明。\n\f固定抬頭\n第二段內容說明。"
+        self.assertIn("固定抬頭", self.vr.reflow_pdf_text(two_pages))
+
+    def test_pdf_slides_audit_and_drill_end_to_end(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        def run_inproc(*argv: str) -> tuple[int, str, str]:
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                code = self.vr.main(list(argv))
+            return code, out_buf.getvalue(), err_buf.getvalue()
+
+        good_slides_pdf_text = "\f".join(
+            [
+                "外送員勞動身分認定研究\n報告人：研究生\n2025 法學專題簡報\n1 / 6",
+                "研究架構與時間分配\n● 問題意識與背景（3分鐘）\n- 核心爭點與實務評析（12分鐘）\n● 結論與修法建議（5分鐘）\n2025 法學專題簡報\n2 / 6",
+                "研究背景與立法沿革\n● 零工經濟興起與派單演算法\n● 現行勞動基準法適用爭議\n2025 法學專題簡報\n3 / 6",
+                "核心爭點：演算法控制是否構成從屬性\n● 人格從屬性：派單與停權懲戒\n● 經濟從屬性：單方定價與抽成\n2025 法學專題簡報\n4 / 6",
+                "實務見解評析與比較法\n● 法院過分著重上線時段形式彈性\n● 英國法分層保障模式參考價值\n2025 法學專題簡報\n5 / 6",
+                "結論與建議\n● 納入演算法控制作為從屬性審查指標\n● 訂定平台工作者最低職災與申訴保障\n2025 法學專題簡報\n6 / 6",
+                "",  # trailing form-feed like real pdftotext output
+            ]
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            deck_pdf = t / "deck.pdf"
+            deck_pdf.write_bytes(b"%PDF-1.4")
+            report_md = t / "report.md"
+            report_md.write_text(GOOD_PAPER_MD, encoding="utf-8")
+
+            with mock.patch.object(self.vr, "extract_pdf_text", return_value=good_slides_pdf_text):
+                # 1. slides --json: PASS with R5C skipped & notes_supported=False & footer stripped
+                c_json, out_json, err_json = run_inproc("slides", str(deck_pdf), "--minutes", "20", "--json")
+                self.assertEqual(c_json, 0, msg=f"{out_json}\n{err_json}")
+                data = json.loads(out_json)
+                self.assertEqual(data["status"], "PASS")
+                self.assertEqual(data["stats"]["total_slides"], 6)
+                self.assertFalse(data["stats"]["notes_supported"])
+                self.assertNotIn("R5C", {f["rule_id"] for f in data["findings"]})
+                loaded = self.vr.load_slides(deck_pdf)
+                self.assertTrue(all("2025 法學專題簡報" not in s.body_text for s in loaded))
+
+                # 2. slides text output shows explicit PDF notes notice
+                c_txt, out_txt, _ = run_inproc("slides", str(deck_pdf), "--minutes", "20")
+                self.assertEqual(c_txt, 0)
+                self.assertIn("PDF 不含備忘稿欄位，略過 R5C", out_txt)
+
+                # 3. drill report.md --slides deck.pdf
+                c_d1, out_d1, _ = run_inproc("drill", str(report_md), "--slides", str(deck_pdf), "--json")
+                self.assertEqual(c_d1, 0)
+                d1 = json.loads(out_d1)
+                self.assertTrue(d1["cited_authorities"])
+                self.assertEqual(d1["slide_hotspots"]["total_slides"], 6)
+
+                # 4. drill deck.pdf --paper report.md (primary file is PDF slides)
+                c_d2, out_d2, _ = run_inproc("drill", str(deck_pdf), "--paper", str(report_md), "--json")
+                self.assertEqual(c_d2, 0)
+                d2 = json.loads(out_d2)
+                self.assertTrue(d2["cited_authorities"])
+                self.assertEqual(d2["slide_hotspots"]["total_slides"], 6)
+
+                # 5. drill deck.pdf standalone -> auto-detected as PDF slides
+                c_d3, out_d3, _ = run_inproc("drill", str(deck_pdf), "--json")
+                self.assertEqual(c_d3, 0)
+                d3 = json.loads(out_d3)
+                self.assertEqual(d3["slide_hotspots"]["total_slides"], 6)
+
+            # 6. drill dense multi-page report.pdf standalone -> must stay routed as paper, NOT slides
+            dense_report_pdf = t / "report.pdf"
+            dense_report_pdf.write_bytes(b"%PDF-1.4")
+            dense_page = (
+                "依最高法院 112 年度台上字第 999 號判決意旨，演算法派單與停權機制涉及人格從屬性與經濟從屬性之綜合判斷，"
+                "實務審查上不應僅以工作時段是否具形式彈性作為唯一否定依據，仍須檢視平台單方定價與懲戒權限之實質控制程度。"
+                * 3
+            )
+            dense_text = f"壹、緒論\n{dense_page}\f貳、本文\n{dense_page}\f參、結論\n{dense_page}\f"
+            with mock.patch.object(self.vr, "extract_pdf_text", return_value=dense_text):
+                c_d4, out_d4, _ = run_inproc("drill", str(dense_report_pdf), "--json")
+                self.assertEqual(c_d4, 0)
+                d4 = json.loads(out_d4)
+                self.assertEqual(d4["slide_hotspots"], {})
+                self.assertTrue(d4["cited_authorities"])
+
+            # 7. _looks_like_pdf_slides returns False for non-PDF and <3 page PDF
+            self.assertFalse(self.vr._looks_like_pdf_slides(report_md))
+            with mock.patch.object(self.vr, "extract_pdf_text", return_value="第一頁\f第二頁"):
+                self.assertFalse(self.vr._looks_like_pdf_slides(deck_pdf))
+
+            # 8. PDF slides + --paper catches verbatim copy-paste (R5B BLOCK)
+            copied_pdf_text = "\f".join(
+                [
+                    "外送員勞動身分認定研究\n報告人：研究生",
+                    "研究架構\n● 問題意識與核心爭點",
+                    "核心爭點\n隨著外送平台以演算法進行自動派單、動態計酬與評分停權，我國實務對於外送員究屬勞動基準法第2條第6款之勞工抑或民法承攬人，各級法院與行政機關見解歧異甚鉅。",
+                    "結論與建議\n● 專法保障",
+                ]
+            )
+            with mock.patch.object(self.vr, "extract_pdf_text", return_value=copied_pdf_text):
+                c_r5b, out_r5b, _ = run_inproc(
+                    "slides", str(deck_pdf), "--minutes", "20", "--paper", str(report_md), "--json"
+                )
+                self.assertEqual(c_r5b, 1, msg=out_r5b)
+                r5b_blocks = {
+                    f["rule_id"] for f in json.loads(out_r5b)["findings"] if f["severity"] == "BLOCK"
+                }
+                self.assertIn("R5B", r5b_blocks)
+
+            # 9. Scanned image-only PDF slides & unsupported slide suffix raise ValueError
+            with mock.patch.object(self.vr, "extract_pdf_text", return_value="\f\f"):
+                with self.assertRaises(ValueError) as cm:
+                    self.vr.load_slides(deck_pdf)
+                self.assertIn("純圖片", str(cm.exception))
+            with self.assertRaises(ValueError):
+                self.vr.load_slides(Path("deck.key"))
+
+    def test_docx_tables_in_citations_and_r7_without_prose_false_positives(self) -> None:
+        blocks = [
+            ("Title", "平台工作者分層保障之比較法研究", False),
+            ("Heading1", "壹、緒論", False),
+            (
+                None,
+                "之所以選擇英國法作為比較對象，係因英國法於二元勞雇分類外建立分層保障制度，有助對照我國實務適用困境。",
+                False,
+            ),
+            ("Heading1", "貳、我國實務與英國法比較分析", False),
+            (
+                None,
+                "我國實務判斷外送員是否具備從屬性時，常陷入全有或全無之保障斷層。反觀英國法就親自給付勞務且非獨立商業者給予基礎工資與休假保障，本文認為英國法此種分層設計值得我國立法參酌。",
+                False,
+            ),
+            (
+                None,
+                "綜合上述實務脈絡與英國法對照，本文主張應以演算法實質控制程度作為核心審查指標，而非僅看形式上線彈性。",
+                False,
+            ),
+            ("Heading1", "參、結論", False),
+            (
+                None,
+                "回顧全文分析，我國應於專法明定平台工作者之職災保險與停權申訴程序，以填補現行保障真空。",
+                False,
+            ),
+        ]
+        tables = [
+            [
+                ["比較項目", "我國法與裁判", "外國法原文條文", "參考來源"],
+                [
+                    "勞工定義",
+                    "勞動基準法第2條\n最高法院 111 年度台上字第 5678 號判決",
+                    "Employment Rights Act 1996, s. 230(3)\nUber BV v. Aslam [2021] UKSC 5",
+                    "https://www.legislation.gov.uk/ukpga/1996/18/section/230（最後瀏覽日：2025/05/01）",
+                ],
+                [
+                    "表格內正文規則反例",
+                    "總而言之，本案司法實踐仍有待進一步觀察。",
+                    "BGB § 823",
+                    "https://example.org/missing-date",
+                ],
+            ]
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            no_tbl = t / "no_table.docx"
+            with_tbl = t / "with_table.docx"
+            build_minimal_docx(no_tbl, blocks)
+            build_minimal_docx(with_tbl, blocks, tables=tables)
+
+            # Precondition: without the table, UK law has >=3 mentions and NO original anchor -> R7C WARN fires
+            doc_base = self.vr.load_paper(no_tbl)
+            findings_base, _ = self.vr.audit_paper(doc_base, {"zh", "en"}, set(), profile="law")
+            self.assertIn(
+                "R7C",
+                {f.rule_id for f in findings_base},
+                msg=f"Precondition failed: baseline docx without table should trigger R7C: {findings_base}",
+            )
+
+            # With table: R7C is resolved by table's English anchors, AND prose rules (R1/R2/R8) do NOT fire on table cells
+            doc_tbl = self.vr.load_paper(with_tbl)
+            self.assertEqual(len(doc_tbl.table_texts), 1)
+            findings_tbl, _ = self.vr.audit_paper(doc_tbl, {"zh", "en"}, set(), profile="law")
+            rule_ids_tbl = {f.rule_id for f in findings_tbl}
+            self.assertNotIn("R7C", rule_ids_tbl, msg=f"Table original anchor should satisfy R7C: {findings_tbl}")
+            for forbidden in ("R1A", "R2A", "R8A", "R8B"):
+                self.assertNotIn(
+                    forbidden,
+                    rule_ids_tbl,
+                    msg=f"Prose rule {forbidden} must not fire on DOCX table cells: {findings_tbl}",
+                )
+
+            # citations extracts authority, TW/foreign statutes, per-row URL access dates, and R7 anchor from table
+            inv = self.vr.extract_citations_inventory(doc_tbl)
+            auths = {a["authority"]: a["location"] for a in inv["authorities"]}
+            self.assertEqual(auths.get("最高法院 111 年度台上字第 5678 號判決"), "表格 #1")
+            statutes = {s["statute"]: s["location"] for s in inv["statutes"]}
+            self.assertEqual(statutes.get("勞動基準法第2條"), "表格 #1")
+            self.assertEqual(statutes.get("BGB § 823"), "表格 #1")
+            urls_by_href = {u["url"]: u for u in inv["urls"]}
+            self.assertTrue(urls_by_href["https://www.legislation.gov.uk/ukpga/1996/18/section/230"]["has_access_date"])
+            self.assertFalse(urls_by_href["https://example.org/missing-date"]["has_access_date"])
+            self.assertEqual(urls_by_href["https://example.org/missing-date"]["location"], "表格 #1")
+            uk_cit = [j for j in inv["foreign_jurisdictions"] if j["jurisdiction"] == "英美／歐盟法"]
+            self.assertTrue(uk_cit and uk_cit[0]["has_original_anchor"])
+
+            # drill also reflects table original anchor
+            plan = self.vr.extract_drill_targets(doc_tbl, None, 20)
+            uk_drill = [j for j in plan["foreign_jurisdictions"] if j["jurisdiction"] == "英美／歐盟法"]
+            self.assertTrue(uk_drill and uk_drill[0]["has_original_anchor"])
 
 
 if __name__ == "__main__":
