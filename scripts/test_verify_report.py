@@ -1829,6 +1829,128 @@ class PdfInputTests(unittest.TestCase):
             self.assertIn("本段似涉及中國大陸法制", f.message)
             self.assertIn("可略過", f.fix)
 
+    def test_batch_mode_mixed_directory_zip_fault_tolerance_and_empty_dir(self) -> None:
+        import contextlib
+        import io
+
+        def run_inproc(*argv: str) -> tuple[int, str, str]:
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                code = self.vr.main(list(argv))
+            return code, out_buf.getvalue(), err_buf.getvalue()
+
+        flagged_md = (
+            "# 比較法報告\n\n"
+            "## 壹、本文：德國法分析\n\n"
+            "本質上德國法制度與我國不同，德國實務亦多所討論，德國學說亦持相似見解，綜上所述仍有待觀察。\n\n"
+            "## 參考文獻\n\n"
+            "https://example.org/source?utm_source=chatgpt.com\n"
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            # 1. Mixed directory: good + bad + corrupt docx + ignored files (hidden, ~$, __MACOSX, unsupported)
+            cls_dir = t / "class_submissions"
+            (cls_dir / "student_a").mkdir(parents=True)
+            (cls_dir / "__MACOSX").mkdir()
+            (cls_dir / "student_a" / "01_good.md").write_text(GOOD_PAPER_MD, encoding="utf-8")
+            (cls_dir / "02_flagged.md").write_text(flagged_md, encoding="utf-8")
+            (cls_dir / "03_corrupt.docx").write_bytes(b"not-a-valid-zip-docx")
+            (cls_dir / ".hidden.md").write_text(GOOD_PAPER_MD, encoding="utf-8")
+            (cls_dir / "~$lock.docx").write_bytes(b"lock")
+            (cls_dir / "__MACOSX" / "junk.md").write_text(GOOD_PAPER_MD, encoding="utf-8")
+            (cls_dir / "notes.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+
+            c_json, out_json, err_json = run_inproc("batch", str(cls_dir), "--profile", "law", "--json")
+            self.assertEqual(c_json, 0, msg=err_json)
+            data = json.loads(out_json)
+            self.assertEqual(data["mode"], "batch")
+            summary = data["summary"]
+            self.assertEqual(summary["total_files"], 3)
+            self.assertEqual(summary["ok_files"], 2)
+            self.assertEqual(summary["error_files"], 1)
+            self.assertEqual(summary["files_with_blocks"], 1)
+            self.assertEqual(summary["files_with_missing_access_date"], 1)
+            self.assertEqual(summary["files_with_ai_tracking_urls"], 1)
+            self.assertEqual(summary["files_with_unanchored_foreign_law"], 1)
+            self.assertIn("僅供人工複查與約談提問參考", summary["readonly_notice"])
+            for forbidden_key in ("score", "rank", "ai_probability", "plagiarism"):
+                self.assertNotIn(forbidden_key, summary)
+
+            by_file = {r["file"]: r for r in data["files"]}
+            self.assertEqual(by_file["student_a/01_good.md"]["status"], "OK")
+            self.assertEqual(by_file["student_a/01_good.md"]["block_count"], 0)
+            self.assertEqual(by_file["student_a/01_good.md"]["review_hints"], ["無待優先抽查項目"])
+            self.assertEqual(by_file["02_flagged.md"]["status"], "OK")
+            self.assertGreater(by_file["02_flagged.md"]["block_count"], 0)
+            self.assertEqual(by_file["02_flagged.md"]["foreign_without_anchor"], ["德國法"])
+            self.assertEqual(by_file["03_corrupt.docx"]["status"], "ERROR")
+            self.assertTrue(by_file["03_corrupt.docx"]["error"])
+
+            # Markdown text report includes table, readonly notice, and error section
+            c_txt, out_txt, _ = run_inproc("batch", str(cls_dir), "--profile", "law")
+            self.assertEqual(c_txt, 0)
+            self.assertIn("=== TW Academic Report Gate (batch) ===", out_txt)
+            self.assertIn("| 檔名 | 狀態 | BLOCK | WARN |", out_txt)
+            self.assertIn("僅供人工複查與約談提問參考", out_txt)
+            self.assertIn("--- 解析失敗檔案（未中斷其餘掃描） ---", out_txt)
+            self.assertIn("03_corrupt.docx", out_txt)
+
+            # 2. ZIP archive (UTF-8 + genuine legacy CP950 Chinese name + legacy ASCII + dir entry + __MACOSX + path traversal + non-report) + corrupt ZIP + direct files
+            good_zip = t / "all_class.zip"
+            cp950_target = "學生甲/民法報告.md".encode("cp950")
+            cp950_placeholder = (b"z" * (len(cp950_target) - 3) + b".md").decode("ascii")
+            with zipfile.ZipFile(good_zip, "w") as zf:
+                zf.writestr("sub/", "")
+                zf.writestr("sub/utf8_報告.md", GOOD_PAPER_MD.encode("utf-8"))
+                # Placeholder with flag_bits=0 patched to raw CP950 bytes below (authentic Windows Explorer ZIP)
+                cp950_info = zipfile.ZipInfo(cp950_placeholder)
+                cp950_info.flag_bits = 0
+                zf.writestr(cp950_info, GOOD_PAPER_MD.encode("utf-8"))
+                # Legacy ASCII/UTF-8 with flag_bits=0
+                ascii_info = zipfile.ZipInfo("plain.txt")
+                ascii_info.flag_bits = 0
+                zf.writestr(ascii_info, GOOD_PAPER_MD.encode("utf-8"))
+                # Ignored entries inside ZIP
+                zf.writestr("__MACOSX/._ghost.md", b"junk")
+                zf.writestr("../escape.md", GOOD_PAPER_MD.encode("utf-8"))
+                zf.writestr("cover.png", b"\x89PNG")
+            good_zip.write_bytes(good_zip.read_bytes().replace(cp950_placeholder.encode("ascii"), cp950_target))
+
+            bad_zip = t / "broken.zip"
+            bad_zip.write_bytes(b"corrupted-zip-bytes")
+            direct_bad = t / "unsupported.rtf"
+            direct_bad.write_text("{\\rtf1 hello}", encoding="utf-8")
+
+            c_mix, out_mix, err_mix = run_inproc(
+                "batch", str(good_zip), str(bad_zip), str(direct_bad), "--json"
+            )
+            self.assertEqual(c_mix, 0, msg=err_mix)
+            mix_data = json.loads(out_mix)
+            self.assertEqual(mix_data["summary"]["total_files"], 5)
+            self.assertEqual(mix_data["summary"]["ok_files"], 3)
+            self.assertEqual(mix_data["summary"]["error_files"], 2)
+            mix_names = [r["file"] for r in mix_data["files"]]
+            self.assertIn("all_class.zip!sub/utf8_報告.md", mix_names)
+            self.assertIn("all_class.zip!學生甲/民法報告.md", mix_names)
+            self.assertIn("all_class.zip!plain.txt", mix_names)
+            self.assertIn("broken.zip", mix_names)
+            self.assertIn("unsupported.rtf", mix_names)
+            self.assertFalse(any("escape.md" in n or "__MACOSX" in n or "cover.png" in n for n in mix_names))
+
+            # 3. Empty directory -> exit 0 with clean notice
+            empty_dir = t / "empty_class"
+            empty_dir.mkdir()
+            c_emp, out_emp, _ = run_inproc("batch", str(empty_dir))
+            self.assertEqual(c_emp, 0)
+            self.assertIn("共 0 份", out_emp)
+            self.assertIn("未找到可掃描的報告檔案", out_emp)
+
+            # 4. Nonexistent path -> exit 2
+            c_miss, _, err_miss = run_inproc("batch", str(t / "does_not_exist"))
+            self.assertEqual(c_miss, 2)
+            self.assertIn("Path not found", err_miss)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
