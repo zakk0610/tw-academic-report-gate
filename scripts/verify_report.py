@@ -8,6 +8,7 @@ Subcommands:
   paper      Audit a report (.md, .txt, .docx, .pdf) against rules R1-R4, R6-R9 (--profile law|social).
   slides     Audit an oral presentation deck (.pptx, .pdf, .md, .txt) against rule R5.
   citations  Extract a read-only verification inventory of authorities, statutes, bibliography, URLs & foreign law.
+  batch      Read-only batch screening across multiple files, directories, or .zip archives (Mode B).
   drill      Extract real exam targets from a report and/or slides for Q&A rehearsal.
   doctor     Verify runtime environment and built-in XML/ZIP parsers.
 
@@ -2945,6 +2946,259 @@ def format_citations_report(target: str, inv: dict[str, object]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Mode B read-only batch screening (files, directories, and .zip archives)
+# ---------------------------------------------------------------------------
+
+BATCH_SUPPORTED_SUFFIXES = {".docx", ".pdf", ".md", ".markdown", ".txt"}
+BATCH_READONLY_NOTICE = (
+    "本批次報表為唯讀初篩彙總，僅供人工複查與約談提問參考；"
+    "不提供分數、排名或 AI 機率，切勿僅憑規則標記認定抄襲或代寫。"
+)
+
+
+def _decode_zip_member_name(info: zipfile.ZipInfo) -> str:
+    """Decode legacy non-UTF-8 ZIP filenames (e.g. Windows Big5/CP950) cleanly."""
+    name = info.filename
+    if info.flag_bits & 0x800:
+        return name
+    raw = name.encode("cp437")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp950", "replace")
+
+
+def _is_ignored_batch_path(parts: Sequence[str]) -> bool:
+    return any(
+        part == "__MACOSX" or part.startswith(".") or part.startswith("~$")
+        for part in parts
+    )
+
+
+def _make_batch_error_row(display_name: str, error_msg: str) -> dict[str, object]:
+    return {
+        "file": display_name,
+        "status": "ERROR",
+        "error": error_msg,
+        "block_count": 0,
+        "warn_count": 0,
+        "block_rules": [],
+        "warn_rules": [],
+        "authorities_count": 0,
+        "statutes_count": 0,
+        "dois_count": 0,
+        "urls_count": 0,
+        "urls_missing_access_date": 0,
+        "urls_with_ai_tracking": 0,
+        "foreign_without_anchor": [],
+        "review_hints": [f"解析失敗：{trim_excerpt(error_msg, 60)}"],
+    }
+
+
+def _audit_single_batch_file(
+    display_name: str,
+    file_path: Path,
+    readable_langs: set[str],
+    ignored_rules: set[str],
+    profile: str,
+) -> dict[str, object]:
+    try:
+        paper_doc = load_paper(file_path)
+        findings, _ = audit_paper(paper_doc, readable_langs, ignored_rules, profile=profile)
+        inv = extract_citations_inventory(paper_doc)
+    except Exception as exc:
+        return _make_batch_error_row(display_name, str(exc))
+
+    blocks = [f for f in findings if f.severity == "BLOCK"]
+    warns = [f for f in findings if f.severity == "WARN"]
+    block_rules = sorted({f.rule_id for f in blocks})
+    warn_rules = sorted({f.rule_id for f in warns})
+    counts = inv["counts"]
+    assert isinstance(counts, dict)
+    fjs = inv["foreign_jurisdictions"]
+    assert isinstance(fjs, list)
+    unanchored = [str(j["jurisdiction"]) for j in fjs if not j.get("has_original_anchor")]
+
+    hints: list[str] = []
+    if block_rules:
+        hints.append(f"BLOCK({','.join(block_rules)})")
+    if counts["urls_missing_access_date"]:
+        hints.append(f"缺瀏覽日網址 {counts['urls_missing_access_date']} 筆")
+    if counts["urls_with_ai_tracking"]:
+        hints.append(f"AI參數連結 {counts['urls_with_ai_tracking']} 筆")
+    if unanchored:
+        hints.append(f"無原文錨點外國法：{'／'.join(unanchored)}")
+    if not hints:
+        hints.append("無待優先抽查項目")
+
+    return {
+        "file": display_name,
+        "status": "OK",
+        "error": "",
+        "block_count": len(blocks),
+        "warn_count": len(warns),
+        "block_rules": block_rules,
+        "warn_rules": warn_rules,
+        "authorities_count": int(counts["authorities"]),
+        "statutes_count": int(counts["statutes"]),
+        "dois_count": int(counts["dois"]),
+        "urls_count": int(counts["urls"]),
+        "urls_missing_access_date": int(counts["urls_missing_access_date"]),
+        "urls_with_ai_tracking": int(counts["urls_with_ai_tracking"]),
+        "foreign_without_anchor": unanchored,
+        "review_hints": hints,
+    }
+
+
+def run_batch_audit(
+    targets: Sequence[Path],
+    readable_langs: set[str],
+    ignored_rules: set[str],
+    profile: str = "law",
+) -> dict[str, object]:
+    import tempfile
+
+    for t in targets:
+        if not t.exists():
+            raise FileNotFoundError(f"Path not found: {t}")
+
+    rows: list[dict[str, object]] = []
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        zip_idx = 0
+        for target in targets:
+            if target.is_dir():
+                for fpath in sorted(p for p in target.rglob("*") if p.is_file()):
+                    rel = fpath.relative_to(target)
+                    if _is_ignored_batch_path(rel.parts):
+                        continue
+                    if fpath.suffix.lower() not in BATCH_SUPPORTED_SUFFIXES:
+                        continue
+                    rows.append(
+                        _audit_single_batch_file(
+                            rel.as_posix(), fpath, readable_langs, ignored_rules, profile
+                        )
+                    )
+            elif target.suffix.lower() == ".zip":
+                try:
+                    zf_ctx = zipfile.ZipFile(target, "r")
+                except zipfile.BadZipFile as exc:
+                    rows.append(_make_batch_error_row(target.name, f"無法開啟 ZIP 壓縮檔：{exc}"))
+                    continue
+                with zf_ctx as zf:
+                    entries: list[tuple[str, zipfile.ZipInfo]] = []
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        decoded = _decode_zip_member_name(info).replace("\\", "/")
+                        parts = [seg for seg in decoded.split("/") if seg and seg != "."]
+                        if not parts or ".." in parts or decoded.startswith("/"):
+                            continue
+                        if _is_ignored_batch_path(parts):
+                            continue
+                        if Path(parts[-1]).suffix.lower() not in BATCH_SUPPORTED_SUFFIXES:
+                            continue
+                        entries.append(("/".join(parts), info))
+                    entries.sort(key=lambda item: item[0])
+                    for display_rel, info in entries:
+                        zip_idx += 1
+                        staged = tmp_root / f"z{zip_idx}{Path(display_rel).suffix.lower()}"
+                        staged.write_bytes(zf.read(info))
+                        rows.append(
+                            _audit_single_batch_file(
+                                f"{target.name}!{display_rel}",
+                                staged,
+                                readable_langs,
+                                ignored_rules,
+                                profile,
+                            )
+                        )
+            else:
+                rows.append(
+                    _audit_single_batch_file(
+                        target.name, target, readable_langs, ignored_rules, profile
+                    )
+                )
+
+    summary = {
+        "profile": profile,
+        "readable_langs": sorted(readable_langs),
+        "total_files": len(rows),
+        "ok_files": sum(1 for r in rows if r["status"] == "OK"),
+        "error_files": sum(1 for r in rows if r["status"] == "ERROR"),
+        "files_with_blocks": sum(1 for r in rows if int(r["block_count"]) > 0),  # type: ignore[arg-type]
+        "files_with_warns": sum(1 for r in rows if int(r["warn_count"]) > 0),  # type: ignore[arg-type]
+        "files_with_missing_access_date": sum(
+            1 for r in rows if int(r["urls_missing_access_date"]) > 0  # type: ignore[arg-type]
+        ),
+        "files_with_ai_tracking_urls": sum(
+            1 for r in rows if int(r["urls_with_ai_tracking"]) > 0  # type: ignore[arg-type]
+        ),
+        "files_with_unanchored_foreign_law": sum(
+            1 for r in rows if bool(r["foreign_without_anchor"])
+        ),
+        "readonly_notice": BATCH_READONLY_NOTICE,
+    }
+    return {"summary": summary, "files": rows}
+
+
+def _md_cell(text: str) -> str:
+    return text.replace("|", "｜").replace("\n", " ").strip()
+
+
+def format_batch_report(target_label: str, batch: dict[str, object]) -> str:
+    summary = batch["summary"]
+    rows = batch["files"]
+    assert isinstance(summary, dict) and isinstance(rows, list)
+    lines: list[str] = [
+        "=== TW Academic Report Gate (batch) ===",
+        f"Target : {target_label}",
+        (
+            f"Summary: Profile {summary['profile']} | 可核對語言 {','.join(summary['readable_langs'])} | "  # type: ignore[arg-type]
+            f"共 {summary['total_files']} 份（成功 {summary['ok_files']} / 解析失敗 {summary['error_files']}）| "
+            f"含 BLOCK {summary['files_with_blocks']} 份 | 含缺瀏覽日網址 {summary['files_with_missing_access_date']} 份 | "
+            f"含 AI 參數連結 {summary['files_with_ai_tracking_urls']} 份 | 無原文錨點外國法 {summary['files_with_unanchored_foreign_law']} 份"
+        ),
+        f"Note   : {summary['readonly_notice']}",
+    ]
+    if not rows:
+        lines.append("")
+        lines.append("未找到可掃描的報告檔案（支援 .docx / .pdf / .md / .txt，或含上述檔案之目錄／.zip）。")
+        return "\n".join(lines)
+
+    lines.append("")
+    lines.append(
+        "| 檔名 | 狀態 | BLOCK | WARN | 裁判／法條 | DOI | 缺瀏覽日網址 | AI參數連結 | 無原文錨點外國法 | 優先抽查提示 |"
+    )
+    lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :--- |")
+    error_rows: list[dict[str, object]] = []
+    for r in rows:
+        if r["status"] == "ERROR":
+            error_rows.append(r)
+            lines.append(
+                f"| {_md_cell(str(r['file']))} | ERROR | - | - | - | - | - | - | - | "
+                f"{_md_cell('；'.join(r['review_hints']))} |"  # type: ignore[arg-type]
+            )
+            continue
+        unanchored = "、".join(r["foreign_without_anchor"]) if r["foreign_without_anchor"] else "無"  # type: ignore[arg-type]
+        hints = "；".join(r["review_hints"])  # type: ignore[arg-type]
+        lines.append(
+            f"| {_md_cell(str(r['file']))} | OK | {r['block_count']} | {r['warn_count']} | "
+            f"{r['authorities_count']}／{r['statutes_count']} | {r['dois_count']} | "
+            f"{r['urls_missing_access_date']} | {r['urls_with_ai_tracking']} | "
+            f"{_md_cell(unanchored)} | {_md_cell(hints)} |"
+        )
+
+    if error_rows:
+        lines.append("")
+        lines.append("--- 解析失敗檔案（未中斷其餘掃描） ---")
+        for i, er in enumerate(error_rows, start=1):
+            lines.append(f"{i}. {er['file']}：{er['error']}")
+
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Output formatting & CLI
 # ---------------------------------------------------------------------------
 
@@ -3088,6 +3342,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_cit.add_argument("file", type=Path, help="Path to report file (.docx, .pdf, .md, .txt)")
     p_cit.add_argument("--json", action="store_true", help="Emit JSON output")
 
+    p_batch = sub.add_parser(
+        "batch",
+        help="Read-only batch screening across multiple report files, directories, or .zip archives (Mode B)",
+    )
+    p_batch.add_argument(
+        "targets",
+        nargs="+",
+        type=Path,
+        help="One or more report files (.docx/.pdf/.md/.txt), directories, or .zip archives",
+    )
+    p_batch.add_argument(
+        "--profile",
+        choices=("law", "social"),
+        default="law",
+        help="Discipline rule profile: law (default) or social",
+    )
+    p_batch.add_argument(
+        "--readable-langs",
+        default="zh,en",
+        help="Comma-separated languages the author can read & verify directly (default: zh,en)",
+    )
+    p_batch.add_argument("--ignore", default="", help="Comma-separated rule IDs to skip (e.g. R8A,R8B)")
+    p_batch.add_argument("--json", action="store_true", help="Emit JSON output")
+
     p_drill = sub.add_parser("drill", help="Extract real exam targets from a report and/or slides for oral defense Q&A rehearsal")
     p_drill.add_argument("file", type=Path, help="Primary file: report (.docx/.pdf/.md/.txt) or slides (.pptx/.pdf/.md/.txt)")
     p_drill.add_argument("--slides", type=Path, default=None, help="Optional slide deck (.pptx/.pdf/.md/.txt) when primary file is a report")
@@ -3163,6 +3441,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
                 return 0
             print(format_citations_report(str(args.file), inv))
+            return 0
+
+        if args.command == "batch":
+            langs = parse_csv_set(args.readable_langs)
+            batch = run_batch_audit(args.targets, langs, ignored, profile=args.profile)
+            target_label = ", ".join(str(t) for t in args.targets)
+            if args.json:
+                payload = {"mode": "batch", "target": target_label, **batch}
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                return 0
+            print(format_batch_report(target_label, batch))
             return 0
 
         if args.command == "drill":

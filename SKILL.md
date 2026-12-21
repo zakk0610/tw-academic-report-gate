@@ -86,14 +86,20 @@ python3 scripts/verify_report.py slides <簡報路徑> --minutes 20 --paper <報
 ## 模式 B｜教授／助教初篩與約談出題（唯讀）
 
 1. **唯讀風險初篩**（依科系選擇 `law` 或 `social`，**不改寫原檔**）：
-   ```bash
-   python3 scripts/verify_report.py paper <學生報告路徑> --profile <law|social>
-   python3 scripts/verify_report.py citations <學生報告路徑>
-   python3 scripts/verify_report.py drill <學生報告路徑> --slides <選配簡報路徑> --minutes 20
-   ```
-2. 整合輸出三段唯讀摘要給教師／口委：
-   - **需優先人工抽查的書目與法源**（年份異常、缺頁碼／瀏覽日、未見原文錨點之外國法）。
-   - **論證與結構疑點**（`BLOCK`/`WARN` 彙整，明確加註「僅供人工複查，不可直接作為違規證據」）。
+   - **單份報告**：
+     ```bash
+     python3 scripts/verify_report.py paper <學生報告路徑> --profile <law|social>
+     python3 scripts/verify_report.py citations <學生報告路徑>
+     python3 scripts/verify_report.py drill <學生報告路徑> --slides <選配簡報路徑> --minutes 20
+     ```
+   - **全班多檔／資料夾／`.zip` 批次初篩**（自動遞迴掃描 `.docx`/`.pdf`/`.md`/`.txt`，單檔解析失敗不中斷其餘檔案）：
+     ```bash
+     python3 scripts/verify_report.py batch <資料夾、全班作業.zip 或多個檔案...> --profile <law|social>
+     ```
+     （需機器讀取加 `--json`；可沿用 `--readable-langs`、`--ignore`。）
+2. 整合輸出唯讀摘要給教師／口委（**絕不輸出分數、排名、AI 機率百分比或任何抄襲／代寫定罪標籤**）：
+   - **需優先人工抽查的書目與法源**（年份異常、缺頁碼／瀏覽日、含 AI 來源參數連結、未見原文錨點之外國法）。
+   - **論證與結構疑點**（單檔列 `BLOCK`/`WARN` 彙整，全班直接附 `batch` Markdown 彙總表，明確加註「僅供人工複查與約談提問參考，不得作為違規證據」）。
    - **3–5 題辦公室約談／口試追問題**（聚焦學生原始資料、代表裁判細節與反方立場延伸，兩句追問即可辨別掌握深度）。
 
 ---

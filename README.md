@@ -20,10 +20,13 @@
 請先列出所有檢查出的問題與修改建議清單，等我確認後再改寫，不要擅自改掉我的法條、判決字號或原意。
 ```
 
-### 用法 B｜教師／助教初篩與約談出題（唯讀）
+### 用法 B｜教師／助教初篩與約談出題（唯讀，支援單份或全班 `.zip` 批次）
 ```text
-請讀取 SKILL.md（若我上傳的是壓縮檔請先解壓縮），進入「模式 B｜教授／助教初篩與約談出題（唯讀）」，領域為【法學／社會科學】。請不要修改原檔，先用 scripts/verify_report.py 列出需優先人工抽查的書目／法源、結構疑點與 3–5 題辦公室約談追問題。
+請讀取 SKILL.md（若我上傳的是工具壓縮檔請先解壓縮），進入「模式 B｜教授／助教初篩與約談出題（唯讀）」，領域為【法學／社會科學】。請不要修改原檔，也不要輸出分數、排名或 AI 機率。
+- 若我上傳單份報告：請先用 scripts/verify_report.py 列出需優先人工抽查的書目／法源、結構疑點與 3–5 題辦公室約談追問題。
+- 若我上傳多份報告或全班作業 .zip：請直接執行 scripts/verify_report.py batch 產出唯讀彙總表（單檔解析失敗請列出原因並繼續掃描其餘檔案）。
 ```
+- *註：本工具本身不連網；批次上傳學生作業至雲端 AI 前，請依貴校與課程規定留意學生個資與所用 AI 平台的資料設定。*
 
 ### 用法 C｜教授口試模擬演練（一問一答）
 ```text
@@ -74,11 +77,12 @@
 # 跨平台 Skills CLI 安裝
 npx skills add zakk0610/tw-academic-report-gate
 
-# 本機執行檢查、法源書目清單、抽出口試考點與文件自檢
+# 本機執行檢查、法源書目清單、全班唯讀批次初篩、抽出口試考點與文件自檢
 python3 scripts/verify_report.py doctor
 python3 scripts/verify_report.py paper 報告.docx --profile law --readable-langs zh,en
 python3 scripts/verify_report.py paper 報告.docx --profile social --readable-langs zh,en
 python3 scripts/verify_report.py citations 報告.docx
+python3 scripts/verify_report.py batch 全班作業.zip --profile law
 python3 scripts/verify_report.py slides 簡報.pptx --minutes 20 --paper 報告.docx
 python3 scripts/verify_report.py drill 報告.docx --slides 簡報.pptx --minutes 20
 python3 -B scripts/lint_docs.py
