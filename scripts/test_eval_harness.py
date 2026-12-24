@@ -207,9 +207,11 @@ class EvalHarnessTests(unittest.TestCase):
                 "## 結論\n\n綜上分析，建議修法明確區分平台之事前審查與事後下架義務。\n",
                 encoding="utf-8",
             )
-            # Law doc with R8D heading colon BLOCK
+            # Law doc with R6A conclusion-limitation BLOCK and R8D heading colon WARN
             (files_dir / "h-law-block.md").write_text(
-                "# 平台責任探討\n\n## 第一章：問題背景\n\n本文檢視現行規範與實務見解，並提出本文認為可行之審查門檻。\n",
+                "# 平台責任探討\n\n## 第一章：問題背景\n\n"
+                "本文檢視現行規範與實務見解，並提出本文認為可行之審查門檻。\n\n"
+                "## 結論\n\n受限於研究時間與樣本範圍，此為本研究限制。\n",
                 encoding="utf-8",
             )
             # Dev doc that must be excluded when --split holdout
@@ -254,6 +256,7 @@ class EvalHarnessTests(unittest.TestCase):
             self.assertEqual(res["zero_block_docs"], 1)
             self.assertEqual(res["zero_block_rate_pct"], 50.0)
             rule_ids = {r["rule_id"] for r in res["rule_triggers"]}
+            self.assertIn("R6A", rule_ids)
             self.assertIn("R8D", rule_ids)
 
     def test_anchor_diff_passes_when_preserved_and_fails_when_dropped(self) -> None:

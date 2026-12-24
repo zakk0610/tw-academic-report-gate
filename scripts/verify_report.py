@@ -1980,28 +1980,16 @@ def _audit_paper_structure_and_style(
         if h.role == "references":
             continue
         if R8_HEADING_COLON_RE.search(h.title) and not R8_CASE_COLON_EXEMPT_RE.search(h.title):
-            if profile == "social":
-                add(
-                    Finding(
-                        rule_id="R8D",
-                        severity="WARN",
-                        location=f"章節標題「{h.title}」",
-                        message="章節標題出現冒號（英文 Title: Subtitle 習慣；社科模式僅提醒檢視是否偏 AI 腔）",
-                        excerpt=h.title,
-                        fix="若為一般章節標題，建議改為完整名詞短語或破折號「──」；如屬研究問題或案例副標可保留。",
-                    )
+            add(
+                Finding(
+                    rule_id="R8D",
+                    severity="WARN",
+                    location=f"章節標題「{h.title}」",
+                    message="章節標題出現冒號（偏英文 Title: Subtitle 風格，提醒檢視是否改為中文名詞短語或破折號）",
+                    excerpt=h.title,
+                    fix="若為一般章節標題，建議改為完整名詞短語或破折號「──」；若屬研究問題、案例或課程慣例副標可保留（或搭配 --ignore R8D）。",
                 )
-            else:
-                add(
-                    Finding(
-                        rule_id="R8D",
-                        severity="BLOCK",
-                        location=f"章節標題「{h.title}」",
-                        message="章節標題出現冒號（英文 Title: Subtitle 直譯習慣，極高辨識度 AI 標題特徵）",
-                        excerpt=h.title,
-                        fix="台灣法律／社科學術章節標題不使用冒號；請改寫為完整名詞短語，或於必要副標處改用破折號「──」。",
-                    )
-                )
+            )
 
     if doc.doc_title and R8_TITLE_CLICHE_RE.search(doc.doc_title):
         add(
@@ -3323,7 +3311,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="zh,en",
         help="Comma-separated languages the author can read & verify directly (default: zh,en)",
     )
-    p_paper.add_argument("--ignore", default="", help="Comma-separated rule IDs to skip (e.g. R8A,R8B)")
+    p_paper.add_argument("--ignore", default="", help="Comma-separated rule IDs to skip (e.g. R1,R8A,R8D)")
     p_paper.add_argument("--strict", action="store_true", help="Fail (exit 1) on WARN as well as BLOCK")
     p_paper.add_argument("--json", action="store_true", help="Emit JSON output")
 

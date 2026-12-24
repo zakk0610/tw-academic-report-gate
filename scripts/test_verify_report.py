@@ -226,9 +226,13 @@ class VerifyReportTests(unittest.TestCase):
 
             rule_ids = {f["rule_id"] for f in data["findings"]}
             block_ids = {f["rule_id"] for f in data["findings"] if f["severity"] == "BLOCK"}
+            warn_ids = {f["rule_id"] for f in data["findings"] if f["severity"] == "WARN"}
 
-            for expected in ("R1A", "R2A", "R3A", "R4A", "R4B", "R4C", "R6A", "R7A", "R7B", "R8C", "R8D"):
+            for expected in ("R1A", "R2A", "R3A", "R4A", "R4B", "R4C", "R6A", "R7A", "R7B", "R8C"):
                 self.assertIn(expected, block_ids, msg=f"Missing expected BLOCK {expected}; got {block_ids}")
+            # R8D (colon heading) is calibrated to WARN under --profile law to avoid blocking pure-human reports
+            self.assertIn("R8D", warn_ids, msg=f"Missing expected WARN R8D; got {warn_ids}")
+            self.assertNotIn("R8D", block_ids)
             # Mainland terms + TW legal precision traps (民事起訴書, 罰款) should WARN under R8A
             self.assertIn("R8A", rule_ids)
             r8a_msgs = " ".join(f["message"] for f in data["findings"] if f["rule_id"] == "R8A")
@@ -438,9 +442,17 @@ class VerifyReportTests(unittest.TestCase):
             bp = Path(tmp) / "colon.md"
             bp.write_text(bad_md, encoding="utf-8")
             code, out, err = run_cli("paper", str(bp), "--json")
-            self.assertEqual(code, 1, msg=err)
+            self.assertEqual(code, 0, msg=f"R8D should WARN (non-blocking) under default law profile: {out}\n{err}")
             r8d = [f for f in json.loads(out)["findings"] if f["rule_id"] == "R8D"]
             self.assertEqual(len(r8d), 2, msg=f"Expected 2 R8D findings (parent + child, excluding cover H1); got {r8d}")
+            self.assertTrue(all(f["severity"] == "WARN" for f in r8d), msg=f"Expected all R8D findings to be WARN: {r8d}")
+
+            # --strict still blocks R8D WARN; --ignore R8D suppresses it cleanly
+            code_strict, out_strict, _ = run_cli("paper", str(bp), "--strict", "--json")
+            self.assertEqual(code_strict, 1, msg=f"--strict must fail on R8D WARN: {out_strict}")
+            code_ign, out_ign, _ = run_cli("paper", str(bp), "--strict", "--ignore", "R8D", "--json")
+            self.assertEqual(code_ign, 0, msg=f"--ignore R8D must skip R8D findings: {out_ign}")
+            self.assertNotIn("R8D", {f["rule_id"] for f in json.loads(out_ign)["findings"]})
 
             # Clean headings with dash subtitle and numeric ratio must pass R8D
             ok_md = """# 外送平台外送員從屬性：以演算法為中心
@@ -742,8 +754,10 @@ class VerifyReportTests(unittest.TestCase):
             self.assertEqual(c, 1)
             self.assertEqual(data["stats"]["total_headings"], 2, msg=data["stats"])
             block_ids = {f["rule_id"] for f in data["findings"] if f["severity"] == "BLOCK"}
+            warn_ids = {f["rule_id"] for f in data["findings"] if f["severity"] == "WARN"}
             all_ids = {f["rule_id"] for f in data["findings"]}
-            self.assertIn("R8D", block_ids, msg=f"Missed zh-TW styleId='1' colon heading: {data['findings']}")
+            self.assertIn("R8D", warn_ids, msg=f"Missed zh-TW styleId='1' colon heading WARN: {data['findings']}")
+            self.assertNotIn("R8D", block_ids)
             self.assertIn("R9A", block_ids, msg=f"Missed hallucinated year in footnotes.xml: {data['findings']}")
             self.assertNotIn("R7C", all_ids, msg=f"Footnote English anchor should satisfy R7C: {data['findings']}")
 
@@ -948,12 +962,39 @@ class VerifyReportTests(unittest.TestCase):
             self.assertIn("R8D", {f["rule_id"] for f in data_s["findings"] if f["severity"] == "WARN"})
             self.assertGreaterEqual(data_s["stats"]["analysis_paragraphs"], 1)
 
-            # Same file under default law profile still enforces R6A & R8D BLOCKs
+            # Same file under default law profile still enforces R6A BLOCK while R8D is calibrated to WARN
             c_l, out_l, _ = run_cli("paper", str(p_soc), "--profile", "law", "--json")
             self.assertEqual(c_l, 1, msg=out_l)
-            law_blocks = {f["rule_id"] for f in json.loads(out_l)["findings"] if f["severity"] == "BLOCK"}
+            law_findings = json.loads(out_l)["findings"]
+            law_blocks = {f["rule_id"] for f in law_findings if f["severity"] == "BLOCK"}
+            law_warns = {f["rule_id"] for f in law_findings if f["severity"] == "WARN"}
             self.assertIn("R6A", law_blocks)
-            self.assertIn("R8D", law_blocks)
+            self.assertIn("R8D", law_warns)
+            self.assertNotIn("R8D", law_blocks)
+
+            # 1b. IRAC / Anglo-American legal memo workflow (--profile law --ignore R1):
+            # Precondition: same paper triggers both R1A (BLOCK) and R1B (WARN) without --ignore R1
+            irac_md = (
+                "## 壹、實務見解與分析\n"
+                "平台派單演算法無疑構成勞動從屬性。科技演進迅速，司法機關亦密切關注新型態勞務契約之定性。\n\n"
+                "契約定性取決實質控制。平台單方訂定報酬與評分停權規則。勞工對此幾乎無議價空間。\n\n"
+                "## 貳、結論\n"
+                "綜上分析，本文認為平台演算法懲戒權應納入從屬性核心審查指標。\n"
+            )
+            p_irac = t / "irac_memo.md"
+            p_irac.write_text(irac_md, encoding="utf-8")
+            c_irac_raw, out_irac_raw, _ = run_cli("paper", str(p_irac), "--profile", "law", "--json")
+            self.assertEqual(c_irac_raw, 1, msg=out_irac_raw)
+            irac_raw_ids = {f["rule_id"] for f in json.loads(out_irac_raw)["findings"]}
+            self.assertIn("R1A", irac_raw_ids, msg=f"Precondition failed: expected R1A; got {irac_raw_ids}")
+            self.assertIn("R1B", irac_raw_ids, msg=f"Precondition failed: expected R1B; got {irac_raw_ids}")
+            c_irac_ign, out_irac_ign, err_irac_ign = run_cli(
+                "paper", str(p_irac), "--profile", "law", "--ignore", "R1", "--json"
+            )
+            self.assertEqual(c_irac_ign, 0, msg=f"--profile law --ignore R1 should PASS on IRAC memo: {out_irac_ign}\n{err_irac_ign}")
+            irac_ign_ids = {f["rule_id"] for f in json.loads(out_irac_ign)["findings"]}
+            self.assertNotIn("R1A", irac_ign_ids)
+            self.assertNotIn("R1B", irac_ign_ids)
 
             # 2. Law mode false-positive fixes:
             # (a) R1A with explicit legal reasoning in same paragraph -> WARN, not BLOCK
@@ -1288,7 +1329,7 @@ class PdfInputTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.vr.load_paper(Path("x.rtf"))
 
-    def test_r8d_figure_table_abstract_exemptions_and_ai_block(self) -> None:
+    def test_r8d_figure_table_abstract_exemptions_and_ai_warn(self) -> None:
         exempt_headings = [
             "圖1：各年度案件統計",
             "圖 1-2：流程對照",
@@ -1329,11 +1370,13 @@ class PdfInputTests(unittest.TestCase):
         doc_bad = self.vr.load_paper_text(ai_md)
         self.assertEqual([h.title for h in doc_bad.headings], ai_headings)
         findings_bad, _ = self.vr.audit_paper(doc_bad, {"zh", "en"}, set(), profile="law")
-        r8d_bad = [f for f in findings_bad if f.rule_id == "R8D" and f.severity == "BLOCK"]
+        r8d_warn = [f for f in findings_bad if f.rule_id == "R8D" and f.severity == "WARN"]
+        r8d_block = [f for f in findings_bad if f.rule_id == "R8D" and f.severity == "BLOCK"]
+        self.assertEqual(r8d_block, [], msg=f"R8D should not BLOCK under calibrated law profile: {r8d_block}")
         self.assertEqual(
-            [f.excerpt for f in r8d_bad],
+            [f.excerpt for f in r8d_warn],
             ai_headings,
-            msg=f"AI colon headings and near-misses must still BLOCK under law profile: {r8d_bad}",
+            msg=f"Non-exempt colon headings and near-misses must still WARN under law profile: {r8d_warn}",
         )
 
     def test_doctor_pdf_backend_reporting(self) -> None:
