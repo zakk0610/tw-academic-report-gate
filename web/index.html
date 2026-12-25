@@ -95,7 +95,7 @@
       <div class="card">
         <h2>回報漏抓</h2>
         <p class="muted">有問題卻沒被抓到的段落，貼在這裡。這是改進檢查規則最需要的資料。</p>
-        <p class="notice">這裡貼的內容<b>會送給開發者</b>。送出前會自動遮蔽信箱、電話、身分證字號與學號，請再自己檢查一次，把姓名、學校等可辨識的資訊刪掉。</p>
+        <p class="notice">只會送出你貼在下面框裡的文字，網站不會讀取你的報告或其他資料。段落裡如果有人名，可以先改成「某甲」再送。</p>
 
         <label class="label" for="missedText">段落內容（最多 1500 字）</label>
         <textarea id="missedText" rows="8" maxlength="1500"></textarea>
@@ -133,6 +133,7 @@
         </div>
         <div id="missedPreviewBox" class="preview" hidden>
           <div class="label">實際送出的內容（可再修改）</div>
+          <p class="hint">內容裡如果有信箱或電話號碼，會自動換成〔 〕。</p>
           <textarea id="missedFinal" rows="8" maxlength="1500"></textarea>
           <div class="row">
             <button id="missedSend" class="primary">確認送出</button>
@@ -164,7 +165,7 @@
         <ul>
           <li>只用來找出誤報與漏抓，改進檢查規則。</li>
           <li>不公開原句，不轉給第三方，也不用來判斷任何人是否抄襲或使用 AI。</li>
-          <li>因為沒有帳號，送出後無法對應到你本人，也就無法個別刪除。請在送出前刪掉可辨識的內容。</li>
+          <li>送出時不需要帳號，資料不會對應到你本人，所以送出後無法個別刪除。段落裡有人名的話，建議先改成「某甲」。</li>
         </ul>
 
         <h3>檢查結果怎麼看</h3>
