@@ -2,6 +2,8 @@
  * Google Apps Script receiver for the report self-check website.
  * Bound to a Google Sheet; appends validated feedback rows.
  * Setup: see apps-script/README.md.
+ * The annotation below limits the OAuth scope to this one spreadsheet.
+ * @OnlyCurrentDoc
  */
 
 const SHEETS = {
