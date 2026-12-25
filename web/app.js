@@ -394,7 +394,7 @@
         note: mask($("#missedNote").value).trim().slice(0, 300),
         hp: $("#missedWebsite").value,
       });
-      missedStatus.textContent = "已送出，謝謝你的回報";
+      missedStatus.textContent = "已送出，謝謝！";
       $("#missedSend").disabled = true;
       $("#missedText").value = "";
       $("#missedNote").value = "";

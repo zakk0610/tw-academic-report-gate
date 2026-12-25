@@ -15,13 +15,13 @@
     <div class="wrap header-inner">
       <div>
         <h1>法律／社科報告檢查</h1>
-        <p class="sub">交稿前，先檢查論證結構、引註與書目</p>
+        <p class="sub">檢查論證結構、引註與書目</p>
       </div>
       <span class="badge-local" title="檢查在你的瀏覽器內完成">🔒 內容不會上傳</span>
     </div>
     <nav class="wrap tabs" role="tablist">
       <button class="tab active" data-page="check" role="tab" aria-selected="true">檢查</button>
-      <button class="tab" data-page="missed" role="tab" aria-selected="false">回報漏抓</button>
+      <button class="tab" data-page="missed" role="tab" aria-selected="false">回報沒抓到的問題</button>
       <button class="tab" data-page="about" role="tab" aria-selected="false">隱私與安裝</button>
     </nav>
   </header>
@@ -37,7 +37,7 @@
           <input id="file" type="file" accept=".docx,.md,.txt,.pdf">
           <button id="clearFile" class="link-btn" hidden>改用貼上的文字</button>
         </div>
-        <p class="hint">建議用 Word（.docx），註腳最完整。PDF 可能漏字，掃描檔讀不到文字。</p>
+        <p class="hint">支援程度：Word（.docx）＞ PDF（可能漏字）。Google 文件請先「檔案 → 下載 → Word」。掃描檔讀不到文字。</p>
 
         <div class="options">
           <label class="opt">
@@ -74,7 +74,7 @@
         </div>
 
         <div id="sub-findings" class="subpage active">
-          <p id="feedbackNotice" class="notice">每條提醒都能按「有幫助」或「誤報」。只送出規則代碼和你的選擇，不送出你的文字；勾選「附上這一句」才會附上原句。</p>
+          <p id="feedbackNotice" class="notice">每條提醒都能按「有幫助」或「誤報」，幫忙增進系統準確度；勾選「附上原句」才會送出原句。</p>
           <div id="findings"></div>
         </div>
 
@@ -90,12 +90,12 @@
       </div>
     </section>
 
-    <!-- ⑤ 回報漏抓 -->
+    <!-- ⑤ 回報沒抓到的問題 -->
     <section id="page-missed" class="page">
       <div class="card">
-        <h2>回報漏抓</h2>
-        <p class="muted">有問題卻沒被抓到的段落，請貼在這裡，這對改進規則最有幫助。</p>
-        <p class="notice">只會送出下面框裡的文字。有人名的話，可以先改成「某甲」。</p>
+        <h2>回報沒抓到的問題</h2>
+        <p class="muted">有問題卻沒被抓到的段落，請貼在這裡，幫忙改進系統（謝謝！）</p>
+        <p class="notice">只會送出下面框裡的文字。</p>
 
         <label class="label" for="missedText">段落內容（最多 1500 字）</label>
         <textarea id="missedText" rows="8" maxlength="1500"></textarea>
@@ -136,7 +136,7 @@
           <p class="hint">信箱、電話會自動換成〔信箱〕〔電話〕。</p>
           <textarea id="missedFinal" rows="8" maxlength="1500"></textarea>
           <div class="row">
-            <button id="missedSend" class="primary">確認送出</button>
+            <button id="missedSend" class="primary">送出</button>
             <span id="missedStatus" class="muted" aria-live="polite"></span>
           </div>
         </div>
@@ -147,25 +147,25 @@
     <section id="page-about" class="page">
       <div class="card prose">
         <h2>內容會上傳嗎？</h2>
-        <p><b>不會。</b>檢查在你的瀏覽器內完成，你貼的文字和選的檔案都不會上傳。載入後斷網也能用。</p>
+        <p><b>不會。</b>檢查在本地端的瀏覽器內完成，你貼的內容和檔案都不會回傳。載入完成後，無網路也可以使用。</p>
 
         <h3>哪些資料會送出</h3>
         <table class="plain">
           <thead><tr><th>情況</th><th>送出的內容</th></tr></thead>
           <tbody>
-            <tr><td>只是檢查</td><td>不上傳任何東西</td></tr>
-            <tr><td>按下回饋按鈕</td><td>規則代碼、問題位置（如「貳、實務見解 &gt; 第2段」）、你的選擇、報告類型、程式版本</td></tr>
-            <tr><td>勾選「附上這一句」並按送出</td><td>上面的內容，加上你確認過的那一句和補充說明</td></tr>
-            <tr><td>在「回報漏抓」按送出</td><td>你確認過的段落、問題分類與補充說明</td></tr>
+            <tr><td>檢查</td><td>無</td></tr>
+            <tr><td>按下回饋</td><td>你選的回饋（附規則代碼與位置）</td></tr>
+            <tr><td>勾選「附上原句」並送出</td><td>原句、補充說明</td></tr>
+            <tr><td>在「回報沒抓到的問題」送出</td><td>段落內容、問題分類、補充說明</td></tr>
           </tbody>
         </table>
-        <p>不收姓名、帳號，也不用追蹤 Cookie。資料表不記錄 IP（但和所有網站一樣，接收的 Google 伺服器看得到連線）。每次開網頁會產生一組隨機代碼，只用來把同一次的回饋歸在一起，關掉就失效。</p>
+        <p>網站本身不使用追蹤 Cookie，也不記錄 IP。</p>
 
-        <h3>資料怎麼使用</h3>
+        <h3>回饋資料如何使用</h3>
         <ul>
-          <li>只用來找出誤報與漏抓，改進檢查規則。</li>
-          <li>不公開原句，不轉給第三方，也不用來判斷任何人是否抄襲或使用 AI。</li>
-          <li>送出不需帳號，資料對不到你本人，所以無法個別刪除。</li>
+          <li>增進系統準確度。</li>
+          <li>資料不會公開或轉讓。</li>
+          <li>資料都是匿名收集，送出後無法個別刪除。</li>
         </ul>
 
         <h3>檢查結果怎麼看</h3>
@@ -176,7 +176,7 @@
         </ul>
 
         <h2>安裝到 AI 助理</h2>
-        <p>網站只做規則檢查。想讓 AI 用同一套規則幫你改段落、模擬口試，可把 Skill 裝到 Claude、ChatGPT、Gemini 或 Antigravity，步驟見 <a id="repoLink" href="#" target="_blank" rel="noopener">GitHub 說明頁</a>。</p>
+        <p>網站只做規則檢查。想讓 AI 用同一套規則幫你改段落、模擬口試，可把 Skill 裝到 Claude、ChatGPT、Gemini 或 Antigravity，步驟見 <a id="repoLink" href="https://github.com/zakk0610/tw-academic-report-gate" target="_blank" rel="noopener">GitHub 說明頁</a>。</p>
         <p class="muted small">檢查程式版本：<span id="versionText">載入後顯示</span></p>
       </div>
     </section>
@@ -193,19 +193,19 @@
       <blockquote class="excerpt"></blockquote>
       <p class="fix"><span class="muted">怎麼改：</span><span class="fix-text"></span></p>
       <div class="fb">
-        <span class="muted fb-q">這條提醒：</span>
+        <span class="muted fb-q">回饋：</span>
         <button class="fb-btn" data-verdict="TP">有幫助</button>
-        <button class="fb-btn" data-verdict="BORDERLINE">不算錯</button>
+        <button class="fb-btn" data-verdict="BORDERLINE">可接受</button>
         <button class="fb-btn" data-verdict="FP">誤報</button>
         <span class="fb-done muted"></span>
       </div>
       <div class="attach" hidden>
-        <label class="attach-toggle"><input type="checkbox" class="attach-check"> 附上這一句（可先修改）</label>
+        <label class="attach-toggle"><input type="checkbox" class="attach-check"> 附上原句（可先修改）</label>
         <div class="attach-body" hidden>
           <textarea class="attach-text" rows="3" maxlength="500"></textarea>
           <input class="attach-note" type="text" maxlength="300" placeholder="補充說明（選填），例如：這是引用判決原文，不是我的論證">
           <div class="row">
-            <button class="attach-send primary">送出這一句</button>
+            <button class="attach-send primary">送出</button>
             <span class="attach-status muted"></span>
           </div>
         </div>
