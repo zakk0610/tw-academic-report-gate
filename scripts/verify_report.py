@@ -1201,7 +1201,16 @@ R4_AUTHORITY_RE = re.compile(
     r"大法庭(?:裁定)?|"
     r"法律座談會(?:研討結果|意見)?|"
     r"(?:民事|刑事)庭會議決議|庭長法官聯席會議決議|"
-    r"(?:金管會|法務部|財政部|經濟部|內政部|行政院).{0,10}(?:函釋|令|函))"
+    r"(?:金管會|法務部|財政部|經濟部|內政部|行政院).{0,10}(?:函釋|令|函(?!請|覆|復|送|轉|知|報|詢|示|文)))"
+)
+R4_DOCKET_CORE_RE = re.compile(
+    r"(\d{2,3}年度?[^\s，。；、（）()]{1,8}字第\d+號|"
+    r"\d{2,3}(?:台上|台抗|台簡|台非|上字|勞上|訴字|判字|裁字|簡上|易字|矚上)\d+|"
+    r"釋字第\d+號|憲[判裁]字第\d+號)"
+)
+R4_FOOTNOTE_PARA_RE = re.compile(
+    r"(?:^\s*(?:\d{1,3}\s*)?(?:參見|參閱|同旨|另參|詳參|參照|見前註|同前註|前揭註|請參)|"
+    r"同前註\s*\d+|前揭註\s*\d+|頁\s*\d{1,4}\s*[-–—]\s*\d{1,4}|意旨參照)"
 )
 R4_SAME_CASE_PROC_RE = re.compile(
     r"(一審|二審|三審|原審|前審|更[一二三四五]?審|歷審|發回更審|確定終局(?:判決|裁判)|原因案件|併案審理|合併審理|聲請人)"
@@ -1245,43 +1254,43 @@ JURISDICTION_SPECS: list[tuple[str, set[str], re.Pattern[str], re.Pattern[str]]]
     (
         "德國法",
         {"de"},
-        re.compile(r"(德國法|德國刑法|德國民法|德國銀行法|德國基本法|德國聯邦|德國實務|德國學說|\bBGB\b|\bStGB\b|\bKWG\b|\bBGH\b|\bBVerfG\b)"),
+        re.compile(r"(德國法(?!蘭|國)|德國刑法|德國民法|德國銀行法|德國基本法|德國聯邦|德國實務|德國學說|\bBGB\b|\bStGB\b|\bKWG\b|\bBGH\b|\bBVerfG\b)"),
         re.compile(r"(\b(?:BGB|StGB|KWG|GG|BGH|BVerfG|Abs\.|Rn\.|NJW|JZ|ZAG)\b|§\s*\d+)"),
     ),
     (
         "日本法",
         {"ja"},
-        re.compile(r"(日本法|日本刑法|日本民法|日本銀行法|日本實務|日本學說|日本最高裁判所|日本資金決濟法)"),
+        re.compile(r"(日本法(?!國)|日本刑法|日本民法|日本銀行法|日本實務|日本學說|日本最高裁判所|日本資金決濟法)"),
         re.compile(r"(最高裁|判時|判タ|民集|刑集|[\u3040-\u30ff]{2,})"),
     ),
     (
         "法國法",
         {"fr"},
-        re.compile(r"(法國法|法國刑法|法國民法|法國憲法委員會|Cour de cassation)"),
+        re.compile(r"(法國法(?!雷|郎|蘭|國)|法國刑法|法國民法|法國憲法委員會|Cour de cassation)"),
         re.compile(r"\b(?:Code civil|Code pénal|Cour de cassation|Conseil constitutionnel|art\.)\b"),
     ),
     (
         "韓國法",
         {"ko"},
-        re.compile(r"(韓國法|南韓法|韓國刑法|韓國民法|韓國憲法法院|韓國實務)"),
+        re.compile(r"(韓國法(?!國)|南韓法(?!國)|韓國刑法|韓國民法|韓國憲法法院|韓國實務)"),
         re.compile(r"([\uac00-\ud7a3]{2,}|대법원|헌법재판소)"),
     ),
     (
         "瑞士法",
         {"de", "fr"},
-        re.compile(r"(瑞士法|瑞士民法|瑞士債務法|瑞士刑法)"),
+        re.compile(r"(瑞士法(?!郎|國)|瑞士民法|瑞士債務法|瑞士刑法)"),
         re.compile(r"\b(?:ZGB|OR|StGB|BGE|Art\.)\b"),
     ),
     (
         "英美／歐盟法",
         {"en"},
-        re.compile(r"(美國法|英國法|美國聯邦|英國普通法|歐盟法|歐盟指令|歐盟規則)"),
+        re.compile(r"(美國法(?!國)|英國法(?!國)|美國聯邦|英國普通法|歐盟法(?!國)|歐盟指令|歐盟規則)"),
         re.compile(r"\b(?:U\.S\.C\.|U\.S\.|F\.\d+d|Act|Directive|Regulation|GDPR|PSD2|v\.)\b"),
     ),
 ]
 R7_OUTLIER_RE = re.compile(
     r"(奈及利亞|尼日利亞|肯亞|南非|巴西|阿根廷|墨西哥|俄羅斯|土耳其|伊朗|印尼|越南|泰國|印度|沙烏地|巴基斯坦)"
-    r"(?:法|刑法|民法|憲法|法院|法制|制度|規範|立法|實務|銀行法|條文)"
+    r"(?:法(?!國)|刑法|民法|憲法|法院|法制|制度|規範|立法|實務|銀行法|條文)"
 )
 R7_SECONDARY_RE = re.compile(r"(轉引自|參見.{1,16}(?:著|撰|譯)|國內文獻|國內學說|中文文獻|二手文獻)")
 R7_FOOTNOTE_SECONDARY_RE = re.compile(
@@ -1447,6 +1456,28 @@ def _scan_foreign_jurisdictions(
     return full_non_ref_text, detected, outliers
 
 
+def _unique_authority_keys(authorities: Sequence[str]) -> set[str]:
+    """Normalize and deduplicate authority citations within a single paragraph."""
+    keys: set[str] = set()
+    has_grand_chamber_docket = False
+    bare_grand_chamber: list[str] = []
+    for raw in authorities:
+        compact = re.sub(r"\s+", "", raw)
+        m_core = R4_DOCKET_CORE_RE.search(compact)
+        if m_core:
+            core = m_core.group(1).replace("年度", "年")
+            if "大字第" in core:
+                has_grand_chamber_docket = True
+            keys.add(core)
+        elif compact in {"大法庭", "大法庭裁定"}:
+            bare_grand_chamber.append("大法庭")
+        else:
+            keys.add(compact)
+    if bare_grand_chamber and not has_grand_chamber_docket:
+        keys.add("大法庭")
+    return keys
+
+
 def _audit_paper_paragraphs(
     paragraphs: Sequence[Paragraph],
     add: object,
@@ -1604,6 +1635,7 @@ def _audit_paper_paragraphs(
         # R4 & R8 body metrics
         if p.section_role == "body":
             authorities = R4_AUTHORITY_RE.findall(p.text)
+            unique_auths = _unique_authority_keys(authorities)
             has_analysis = bool(
                 R4_ANALYSIS_RE.search(p.text)
                 or (profile == "social" and R4_SOCIAL_ANALYSIS_RE.search(p.text))
@@ -1614,47 +1646,72 @@ def _audit_paper_paragraphs(
             if has_summary or authorities:
                 counts["summary_para_count"] += 1
 
+            n_auth = len(unique_auths)
             is_same_case_proc = bool(R4_SAME_CASE_PROC_RE.search(p.text))
-            if len(authorities) >= 3 and is_same_case_proc:
+            is_footnote_para = bool(R4_FOOTNOTE_PARA_RE.search(p.text))
+            if n_auth >= 3 and is_same_case_proc:
                 add(
                     Finding(
                         rule_id="R4A",
                         severity="WARN",
                         location=loc,
-                        message=f"單段提及 {len(authorities)} 項案號（含歷審／併案程序語境），請確認係交代同案訴訟經過而非並列不同實務見解",
+                        message=f"單段提及 {n_auth} 項案號（含歷審／併案程序語境），請確認係交代同案訴訟經過而非並列不同實務見解",
                         excerpt=trim_excerpt(p.text),
                         fix="若屬同案一、二、三審沿革或併案受理交代可略過；若為比較不同案例，建議精選核心判決深入評析。",
                     )
                 )
-            elif len(authorities) >= 3 and not has_analysis:
-                add(
-                    Finding(
-                        rule_id="R4A",
-                        severity="BLOCK",
-                        location=loc,
-                        message=f"單段並列 {len(authorities)} 項判決／座談會／函釋，屬蜻蜓點水式彙整且缺乏深入評析",
-                        excerpt=trim_excerpt(p.text),
-                        fix="改為精選 1–2 件關鍵代表判決，先說明案情爭點與法院推論理由，再提出本文的法律評析與立場。",
-                    )
-                )
-            elif len(authorities) >= 4 and (p.char_count / len(authorities)) < 85:
-                add(
-                    Finding(
-                        rule_id="R4A",
-                        severity="BLOCK",
-                        location=loc,
-                        message=f"單段密集並列 {len(authorities)} 項判決／座談會／函釋（平均每案僅 {p.char_count // len(authorities)} 字），疑似資料堆積",
-                        excerpt=trim_excerpt(p.text),
-                        fix="改為精選 1–2 件關鍵代表判決深入拆解，其餘僅列於註腳參照。",
-                    )
-                )
-            elif len(authorities) == 3 and has_analysis and (p.char_count / len(authorities)) < 75:
+            elif n_auth >= 3 and is_footnote_para:
                 add(
                     Finding(
                         rule_id="R4A",
                         severity="WARN",
                         location=loc,
-                        message=f"單段提及 {len(authorities)} 項裁判／法源且篇幅偏精簡，請確認非堆砌案號（若為同案歷審沿革可略過）",
+                        message=f"單段並列 {n_auth} 項裁判／法源（含參見或註腳引註語境），請確認屬附註參照而非正文堆積",
+                        excerpt=trim_excerpt(p.text),
+                        fix="若為 PDF 混入正文之頁底註腳或附註參照可略過；若屬正文論述，建議精選核心判決深入評析。",
+                    )
+                )
+            elif n_auth >= 3 and not has_analysis:
+                if (p.char_count / n_auth) < 110:
+                    add(
+                        Finding(
+                            rule_id="R4A",
+                            severity="BLOCK",
+                            location=loc,
+                            message=f"單段並列 {n_auth} 項判決／座談會／函釋，屬蜻蜓點水式彙整且缺乏深入評析",
+                            excerpt=trim_excerpt(p.text),
+                            fix="改為精選 1–2 件關鍵代表判決，先說明案情爭點與法院推論理由，再提出本文的法律評析與立場。",
+                        )
+                    )
+                else:
+                    add(
+                        Finding(
+                            rule_id="R4A",
+                            severity="WARN",
+                            location=loc,
+                            message=f"單段提及 {n_auth} 項裁判／法源且未見明確作者立場標記，請確認已充分評析而非僅摘要判決",
+                            excerpt=trim_excerpt(p.text),
+                            fix="建議於段末明確收束本文評析與立場，避免長段僅鋪陳實務見解。",
+                        )
+                    )
+            elif n_auth >= 4 and (p.char_count / n_auth) < 85:
+                add(
+                    Finding(
+                        rule_id="R4A",
+                        severity="BLOCK",
+                        location=loc,
+                        message=f"單段密集並列 {n_auth} 項判決／座談會／函釋（平均每案僅 {p.char_count // n_auth} 字），疑似資料堆積",
+                        excerpt=trim_excerpt(p.text),
+                        fix="改為精選 1–2 件關鍵代表判決深入拆解，其餘僅列於註腳參照。",
+                    )
+                )
+            elif n_auth == 3 and has_analysis and (p.char_count / n_auth) < 75:
+                add(
+                    Finding(
+                        rule_id="R4A",
+                        severity="WARN",
+                        location=loc,
+                        message=f"單段提及 {n_auth} 項裁判／法源且篇幅偏精簡，請確認非堆砌案號（若為同案歷審沿革可略過）",
                         excerpt=trim_excerpt(p.text),
                         fix="若屬不同案件並列，建議精選核心判決拉開評析篇幅。",
                     )
@@ -1746,6 +1803,8 @@ def _audit_paper_comparative_law(
     readable_langs: set[str],
     add: object,
     table_texts: Sequence[str] = (),
+    doc_title: str = "",
+    profile: str = "law",
 ) -> None:
     full_non_ref_text, detected, outliers = _scan_foreign_jurisdictions(
         non_ref_paras, footnotes, table_texts
@@ -1787,6 +1846,7 @@ def _audit_paper_comparative_law(
                 not mention_paras or mention_count <= 3
             )
             is_secondary_only = not dedicated_heading and (body_secondary or footnote_secondary)
+            is_passing_mention = not dedicated_heading and mention_count < 3
             if is_secondary_only:
                 add(
                     Finding(
@@ -1798,15 +1858,27 @@ def _audit_paper_comparative_law(
                         fix="請確認係明確轉引自經查核之中文／英文二手文獻，勿以 AI 直接翻譯無法核對之原文文獻。",
                     )
                 )
+            elif is_passing_mention or has_orig_anchor:
+                ctx_note = "已見原文錨點，須確認作者能直讀原文" if has_orig_anchor else f"僅順帶提及 {mention_count} 次"
+                add(
+                    Finding(
+                        rule_id="R7A",
+                        severity="WARN",
+                        location=f"比較法（{label}）",
+                        message=f"提及 {label}（出現 {mention_count} 次，{ctx_note}，需能閱讀 {'/'.join(sorted(req_langs))} 原文），未列於可核對語言（{','.join(sorted(readable_langs))}）",
+                        excerpt=trim_excerpt(sample),
+                        fix=f"若能直讀 {'/'.join(sorted(req_langs))} 原文並已核對，請補傳 --readable-langs；否則請確認係明確轉引自可信中／英文二手文獻。",
+                    )
+                )
             else:
                 add(
                     Finding(
                         rule_id="R7A",
                         severity="BLOCK",
                         location=f"比較法（{label}）",
-                        message=f"分析 {label}（出現 {mention_count} 次，需能閱讀 {'/'.join(sorted(req_langs))} 原文），但未列於可核對語言（{','.join(sorted(readable_langs))}）",
+                        message=f"篇幅分析 {label}（出現 {mention_count} 次且未見原文條文／裁判錨點，需能閱讀 {'/'.join(sorted(req_langs))} 原文），未列於可核對語言（{','.join(sorted(readable_langs))}）",
                         excerpt=trim_excerpt(sample),
-                        fix=f"若能直讀 {'/'.join(sorted(req_langs))} 原文並已核對，請以 --readable-langs 補上；否則請刪去直接外法翻譯，或改為明確標註轉引之可信中／英文二手文獻。",
+                        fix=f"若能直讀 {'/'.join(sorted(req_langs))} 原文並已核對，請補註原文錨點並以 --readable-langs 補上；否則請刪去直接外法翻譯，或改為明確標註轉引之可信中／英文二手文獻。",
                     )
                 )
 
@@ -1834,9 +1906,23 @@ def _audit_paper_comparative_law(
                 )
             )
 
-    if outliers:
-        sample = outliers[0]
-        if not has_comp_rationale:
+    topic_parts = [doc_title] if doc_title else []
+    topic_parts.extend(h.title for h in headings if h.role != "references")
+    if not doc_title:
+        preamble = [p.text for p in non_ref_paras[:3] if p.section_title == "（未分節）"]
+        if preamble:
+            topic_parts.append("\n".join(preamble)[:260])
+    topic_zone = "\n".join(topic_parts)
+    non_topic_outliers: list[str] = []
+    for cand in outliers:
+        m_country = R7_OUTLIER_RE.match(cand)
+        if m_country and m_country.group(1) in topic_zone:
+            continue
+        non_topic_outliers.append(cand)
+
+    if non_topic_outliers:
+        sample = non_topic_outliers[0]
+        if profile == "law" and not has_comp_rationale:
             add(
                 Finding(
                     rule_id="R7B",
@@ -2192,7 +2278,14 @@ def audit_paper(
 
     counts = _audit_paper_paragraphs(doc.paragraphs, add, profile=profile)
     _audit_paper_comparative_law(
-        non_ref_paras, doc.headings, doc.footnotes, readable_langs, add, doc.table_texts
+        non_ref_paras,
+        doc.headings,
+        doc.footnotes,
+        readable_langs,
+        add,
+        doc.table_texts,
+        doc_title=doc.doc_title,
+        profile=profile,
     )
     _audit_paper_structure_and_style(
         doc, intro_paras, body_paras, conclusion_paras, counts, findings, add, profile=profile

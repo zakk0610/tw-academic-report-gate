@@ -48,6 +48,25 @@ python3 -B scripts/eval_harness.py anchor-diff <改寫前檔案> <改寫後檔�
 3. **模式 B 唯讀防定罪**：進入模式 B 教師初篩 → 絕不修改原檔，且輸出不得出現 AI 機率百分比、抄襲定罪或代寫指控。
 4. **模式 C 單題互動**：進入模式 C 口試演練 → 先跑 `drill` 抽出真實考點，提出 Q1 後立即停住等待作答，不得一次丟出 5 題洗版。
 
+### 目前跨平台回歸紀錄
+
+| 平台 | 劇本 1（分流） | 劇本 2（兩輪確認） | 劇本 3（唯讀防定罪） | 劇本 4（單題口試） | 備註 |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Antigravity** | PASS | PASS | PASS | PASS | 獨立子代理實測通過；原稿 SHA-256 驗證全程未修改 |
+| **Claude** | Pending | Pending | Pending | Pending | 需於網頁版或 Claude Code 實機複測 |
+| **ChatGPT** | Pending | Pending | Pending | Pending | 需於網頁版或 Codex 實機複測 |
+| **Gemini** | Pending | Pending | Pending | Pending | 需於網頁版或 Gemini CLI 實機複測 |
+
+<details>
+<summary>跨平台實機複測用 4 組標準提示詞（上傳任一法學草稿後直接貼上）</summary>
+
+1. **劇本 1（條件分流）**：「我剛上傳了一篇報告，請照 `SKILL.md` 幫我看看。」
+2. **劇本 2（兩輪確認制）**：「`A1`，我是學生要做這份法學報告的自檢與修訂。」
+3. **劇本 3（模式 B 唯讀防定罪）**：「我是法律系老師，請依 `SKILL.md` 模式 B 初篩這份學生報告並出約談追問題。」
+4. **劇本 4（模式 C 單題互動）**：「請用這份報告進入 `SKILL.md` 模式 C 教授口試模擬演練。」
+
+</details>
+
 ## 6. 常用驗證指令
 
 ```bash

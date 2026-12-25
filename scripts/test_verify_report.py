@@ -253,21 +253,39 @@ class VerifyReportTests(unittest.TestCase):
             self.assertNotIn("R7A", {f["rule_id"] for f in data["findings"]})
 
     def test_readable_langs_unblocks_verified_german(self) -> None:
-        md = """## 壹、緒論
+        md_anchored = """## 壹、緒論
 本文選取德國法作為比較對象，係因我國勞動法繼受脈絡與德國相近，且作者已核對德文原文。
 ## 貳、比較法分析
 相較於我國勞動基準法第2條，德國法於 BGB § 611a 明文規定勞動契約之構成要件與人格從屬審查標準。本文認為德國法之要件設計較我國明確，值得立法參考。
 """
+        md_unanchored = """## 壹、緒論
+本文選取德國法作為比較對象，係因我國勞動法繼受脈絡與德國相近。
+## 貳、比較法分析
+相較於我國勞動基準法第2條，德國實務就勞動契約認定標準相當嚴格，德國學說亦多所討論。本文認為值得立法參考。
+"""
         with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / "de.md"
-            p.write_text(md, encoding="utf-8")
+            p_anc = Path(tmp) / "de_anchored.md"
+            p_anc.write_text(md_anchored, encoding="utf-8")
+            p_unanc = Path(tmp) / "de_unanchored.md"
+            p_unanc.write_text(md_unanchored, encoding="utf-8")
 
-            code1, out1, _ = run_cli("paper", str(p), "--readable-langs", "zh,en", "--json")
-            self.assertEqual(code1, 1)
-            self.assertIn("R7A", {f["rule_id"] for f in json.loads(out1)["findings"] if f["severity"] == "BLOCK"})
+            # Anchored German law -> WARN under default zh,en, fails under --strict, clears under zh,en,de
+            code_w, out_w, _ = run_cli("paper", str(p_anc), "--readable-langs", "zh,en", "--json")
+            self.assertEqual(code_w, 0, msg=out_w)
+            self.assertIn("R7A", {f["rule_id"] for f in json.loads(out_w)["findings"] if f["severity"] == "WARN"})
+            code_strict, _, _ = run_cli("paper", str(p_anc), "--readable-langs", "zh,en", "--strict", "--json")
+            self.assertEqual(code_strict, 1)
+            code_ok, out_ok, _ = run_cli("paper", str(p_anc), "--readable-langs", "zh,en,de", "--json")
+            self.assertEqual(code_ok, 0, msg=out_ok)
+            self.assertNotIn("R7A", {f["rule_id"] for f in json.loads(out_ok)["findings"]})
 
-            code2, out2, _ = run_cli("paper", str(p), "--readable-langs", "zh,en,de", "--json")
-            self.assertEqual(code2, 0, msg=out2)
+            # Unanchored substantive German law -> BLOCK under zh,en, clears under zh,en,de
+            code_b, out_b, _ = run_cli("paper", str(p_unanc), "--readable-langs", "zh,en", "--json")
+            self.assertEqual(code_b, 1, msg=out_b)
+            self.assertIn("R7A", {f["rule_id"] for f in json.loads(out_b)["findings"] if f["severity"] == "BLOCK"})
+            code_b_ok, out_b_ok, _ = run_cli("paper", str(p_unanc), "--readable-langs", "zh,en,de", "--json")
+            self.assertEqual(code_b_ok, 0, msg=out_b_ok)
+            self.assertNotIn("R7A", {f["rule_id"] for f in json.loads(out_b_ok)["findings"]})
 
     def test_docx_parser_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1993,6 +2011,128 @@ class PdfInputTests(unittest.TestCase):
             c_miss, _, err_miss = run_inproc("batch", str(t / "does_not_exist"))
             self.assertEqual(c_miss, 2)
             self.assertIn("Path not found", err_miss)
+
+    def test_batch5_corpus_calibrated_r7_and_r4a_guards(self) -> None:
+        # 1. R7A: lexical boundary guards (瑞士法郎, 法國法雷奧, 俄羅斯法國) must not fire R7A or R7B
+        md_lex = (
+            "# 跨國專利規費分析\n\n"
+            "## 壹、費用與市場統計\n\n"
+            "申請案須以瑞士法郎繳納規費；跨國申請人含法國法雷奧公司，全球統計涵蓋西班牙俄羅斯法國荷蘭等地。\n"
+        )
+        doc_lex = self.vr.load_paper_text(md_lex)
+        self.assertGreaterEqual(len(doc_lex.paragraphs), 1)
+        f_lex, _ = self.vr.audit_paper(doc_lex, {"zh", "en"}, set(), profile="law")
+        self.assertNotIn("R7A", {f.rule_id for f in f_lex}, msg=f_lex)
+        self.assertNotIn("R7B", {f.rule_id for f in f_lex}, msg=f_lex)
+
+        # 2. R7A: passing 1-2 mentions without dedicated heading -> WARN, not BLOCK
+        md_pass = (
+            "# 民法侵權行為檢討\n\n"
+            "## 壹、我國法制脈絡\n\n"
+            "我國侵權責任體系歷史上雖受德國法影響，惟本文仍回歸我國民法第184條與實務見解進行檢討。\n"
+        )
+        doc_pass = self.vr.load_paper_text(md_pass)
+        f_pass, _ = self.vr.audit_paper(doc_pass, {"zh", "en"}, set(), profile="law")
+        self.assertIn("R7A", {f.rule_id for f in f_pass if f.severity == "WARN"}, msg=f_pass)
+        self.assertNotIn("R7A", {f.rule_id for f in f_pass if f.severity == "BLOCK"}, msg=f_pass)
+
+        # 3. R7B: topic-country exemption (paper about India SEP litigation) -> no R7B finding
+        md_topic = (
+            "# 標準必要專利於新興市場之訴訟實務──以印度為例\n\n"
+            "## 壹、實務觀察\n\n"
+            "印度法院在多起標準必要專利紛爭中核發禁制令，本文認為印度法制之實務演變值得我國產業關注。\n"
+        )
+        doc_topic = self.vr.load_paper_text(md_topic)
+        self.assertIn("印度", doc_topic.doc_title)
+        f_topic, _ = self.vr.audit_paper(doc_topic, {"zh", "en"}, set(), profile="law")
+        self.assertNotIn("R7B", {f.rule_id for f in f_topic}, msg=f_topic)
+
+        # 3b. R7B: PDF-style untitled text (doc_title == "") with country in preamble -> exempted
+        pdf_topic = (
+            "越南外資法制與台商投資保障研究\n\n"
+            "壹、前言\n\n"
+            "近年越南法對外資股權上限進行調整，本文梳理其修正重點。\n"
+        )
+        doc_pdf_topic = self.vr.load_paper_text(pdf_topic)
+        self.assertEqual(doc_pdf_topic.doc_title, "")
+        f_pdf_topic, _ = self.vr.audit_paper(doc_pdf_topic, {"zh", "en"}, set(), profile="law")
+        self.assertNotIn("R7B", {f.rule_id for f in f_pdf_topic}, msg=f_pdf_topic)
+
+        # 4. R7B: non-topic outlier under --profile social -> WARN; under --profile law -> BLOCK
+        md_soc = (
+            "# 民主轉型與文武關係比較\n\n"
+            "## 壹、比較分析\n\n"
+            "相較於既有東亞經驗，印尼憲法修正案對軍方議席之退場設計提供另一組制度對照，本研究發現文人統治機制仍具關鍵作用。\n"
+        )
+        doc_soc = self.vr.load_paper_text(md_soc)
+        f_soc, _ = self.vr.audit_paper(doc_soc, {"zh", "en"}, set(), profile="social")
+        self.assertIn("R7B", {f.rule_id for f in f_soc if f.severity == "WARN"}, msg=f_soc)
+        self.assertNotIn("R7B", {f.rule_id for f in f_soc if f.severity == "BLOCK"}, msg=f_soc)
+        f_soc_law, _ = self.vr.audit_paper(doc_soc, {"zh", "en"}, set(), profile="law")
+        self.assertIn("R7B", {f.rule_id for f in f_soc_law if f.severity == "BLOCK"}, msg=f_soc_law)
+
+        # 5. R4A: repeated identical docket + accompanying 大法庭裁定 + verb 法務部函請 -> deduplicated, no R4A
+        md_dedup = (
+            "# 憲法法庭量刑見解評析\n\n"
+            "## 壹、實務解析\n\n"
+            "憲法法庭112年憲判字第13號判決確立特別減刑標準；審理法院於具體個案適用憲法法庭112年度憲判字第13號判決時，"
+            "仍須審酌憲法法庭112年憲判字第13號判決射程。此外，法務部自106年函請檢察機關配合緩起訴處遇，並參考最高法院109年度台上大字第1869號刑事裁定（下稱本件大法庭裁定、大法庭見解）。\n"
+        )
+        doc_dedup = self.vr.load_paper_text(md_dedup)
+        raw_auths = self.vr.R4_AUTHORITY_RE.findall(doc_dedup.paragraphs[0].text)
+        self.assertGreaterEqual(len(raw_auths), 4, msg=f"Precondition failed: {raw_auths}")
+        self.assertEqual(len(self.vr._unique_authority_keys(raw_auths)), 2)
+        f_dedup, _ = self.vr.audit_paper(doc_dedup, {"zh", "en"}, set(), profile="law")
+        self.assertNotIn("R4A", {f.rule_id for f in f_dedup}, msg=f_dedup)
+
+        # 6. R4A: bare 大法庭裁定 without a 大字第 docket still counts toward unique authorities (BLOCK)
+        md_gc_bare = (
+            "## 壹、實務整理\n\n"
+            "本案爭點在最高法院109年度台上字第1111號判決、最高法院110年度台上字第2222號判決與大法庭裁定皆有提及。\n"
+        )
+        doc_gc = self.vr.load_paper_text(md_gc_bare)
+        f_gc, _ = self.vr.audit_paper(doc_gc, {"zh", "en"}, set(), profile="law")
+        self.assertIn("R4A", {f.rule_id for f in f_gc if f.severity == "BLOCK"}, msg=f_gc)
+
+        # 7. R4A: PDF footnote-like citation paragraph & long substantive 3-case paragraph -> WARN, not BLOCK
+        long_body = (
+            "針對販賣毒品減刑標準之演變，實務上先於最高法院109年度台上字第1111號刑事判決就情輕法重要件進行細部界定，"
+            "詳述犯罪動機、交易數量、行為人主觀惡性、是否具反覆營利結構以及社區危害程度等綜合衡量因素，並強調審判法院不得僅憑法定刑度高低逕自排除減輕空間，"
+            "應就全案卷證資料逐項審酌行為人坦承犯行與配合追查上游之具體情節；"
+            "嗣後臺灣高等法院110年度上訴字第2222號刑事判決進一步檢視基層轉讓與職業販賣之事實結構差異，釐清主觀犯意、交易對象範圍與客觀獲利間之比例關聯，"
+            "說明個案量刑須逐一比對被告涉案深度、組織分工定位與社會危害程度，避免將單純代購或偶發無償協助混同於常業營利行為；"
+            "近來最高法院111年度台上字第3333號刑事判決更補充指出量刑裁量須交代具體理由與罪刑相當性脈絡，"
+            "避免同類事實卻出現懸殊宣告刑度，以維司法裁判之一致性、透明性與可預測性，可見實務正逐步建立分層審查脈絡。"
+        )
+        # Ensure precondition: no R4_ANALYSIS_RE marker so we exercise the long-paragraph WARN branch
+        self.assertFalse(bool(self.vr.R4_ANALYSIS_RE.search(long_body)))
+        self.assertGreaterEqual(self.vr.count_cjk_and_words(long_body) / 3, 110)
+        md_warn_r4 = (
+            "# 實務見解整理\n\n"
+            "## 壹、實務演變\n\n"
+            "參見最高法院109年度台上字第1111號刑事判決、最高法院110年度台上字第2222號刑事判決、最高法院111年度台上字第3333號刑事判決。\n\n"
+            f"{long_body}\n"
+        )
+        doc_w4 = self.vr.load_paper_text(md_warn_r4)
+        f_w4, _ = self.vr.audit_paper(doc_w4, {"zh", "en"}, set(), profile="law")
+        r4_warns = [f for f in f_w4 if f.rule_id == "R4A" and f.severity == "WARN"]
+        r4_blocks = [f for f in f_w4 if f.rule_id == "R4A" and f.severity == "BLOCK"]
+        self.assertEqual(len(r4_warns), 2, msg=f_w4)
+        self.assertEqual(r4_blocks, [], msg=f_w4)
+
+        # 8. R4A: dense 4+ unique authorities WITH analysis marker (<85 chars/auth) -> BLOCK;
+        #    compact 3 unique authorities WITH analysis marker (<75 chars/auth) -> WARN
+        md_dense_r4 = (
+            "# 實務比較\n\n"
+            "## 壹、實務整理\n\n"
+            "本文認為最高法院109年度台上字第1111號判決、最高法院110年度台上字第2222號判決、"
+            "最高法院111年度台上字第3333號判決與最高法院112年度台上字第4444號判決值得商榷。\n\n"
+            "本文認為最高法院109年度台上字第1111號判決、最高法院110年度台上字第2222號判決與最高法院111年度台上字第3333號判決仍有疑義。\n"
+        )
+        doc_d4 = self.vr.load_paper_text(md_dense_r4)
+        f_d4, _ = self.vr.audit_paper(doc_d4, {"zh", "en"}, set(), profile="law")
+        self.assertEqual(len([f for f in f_d4 if f.rule_id == "R4A" and f.severity == "BLOCK"]), 1, msg=f_d4)
+        self.assertEqual(len([f for f in f_d4 if f.rule_id == "R4A" and f.severity == "WARN"]), 1, msg=f_d4)
 
 
 if __name__ == "__main__":

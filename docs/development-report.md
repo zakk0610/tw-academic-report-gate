@@ -32,15 +32,18 @@
 | 覆蓋率閘門 | 新增 `check_coverage.py`：所有規則至少被測到一次、每次改動的程式碼 100% 被測到 | 防止新規則沒有測試就上線 |
 | 實證研究 | 100 篇學生報告人機對照研究 | 檢驗「不做 AI 偵測」的設計是否站得住 |
 | PDF 輸入 | 支援 `.pdf` 報告，重新接合被版面切斷的行、去除頁碼 | 許多學生只有 PDF 版本 |
+| 1,000 篇 OOD 校準 | 建置 1,000 篇台灣官方期刊 `Dev/Holdout` 語料清單、規則精度校準與 `anchor-diff` 錨點檢查 | 防止規則對已看過樣本過擬合，驗證未見期刊表現 |
 
 ## 4. 品質把關方法
 
-每次推送前必須通過四道檢查，CI 在 Python 3.11–3.13 重跑一次：
+每次推送前必須通過全部自動化檢查，CI 在 Python 3.11–3.13 重跑一次：
 
 ```bash
-python3 -B scripts/lint_docs.py        # 文件文案與 SKILL.md 完整性
-python3 -B scripts/test_verify_report.py  # 單元與 CLI 測試
-python3 -B scripts/check_coverage.py   # 規則覆蓋與改動行覆蓋
+python3 -B scripts/lint_docs.py                  # 文件文案與 SKILL.md 完整性
+python3 -B scripts/test_verify_report.py         # 主腳本單元與 CLI 測試
+python3 -B scripts/test_eval_harness.py          # 驗證框架與錨點守恆測試
+python3 -B scripts/eval_harness.py check-manifest # 公開語料清單去重與切分防洩漏
+python3 -B scripts/check_coverage.py             # 規則覆蓋與改動行覆蓋
 ```
 
 - **規則覆蓋**：每條會產生檢查結果的規則（目前 30 條）都必須有測試觸發。
@@ -51,6 +54,8 @@ python3 -B scripts/check_coverage.py   # 規則覆蓋與改動行覆蓋
 
 ## 5. 實證如何修正設計
 
+### 5.1 100 篇學生法學報告人機對照研究
+
 100 篇學生法學報告（ChatGPT 問世前後各 50 篇）的結果：
 
 - 能客觀確認 AI 參與的證據很少，例如 PDF 隱藏連結中殘留的 `utm_source=chatgpt.com`，只出現在 3/50 篇 AI 時代報告。
@@ -58,6 +63,16 @@ python3 -B scripts/check_coverage.py   # 規則覆蓋與改動行覆蓋
 - 某些看似 AI 痕跡的特徵其實另有來源，例如零寬字元來自 Google 文件、`**` 來自統計顯著性標記。
 
 因此本工具確定只做品質閘門、查證清單與口試出題，不判定是否為 AI 所寫。實驗同時發現 `R8D`（冒號標題）在 38% 純人類報告也會觸發，超過[防過擬合驗證規範](validation-protocol.md)第 3 節的 10% 誤報上限與複雜度煞車門檻；因此除保留圖表／摘要／案例等合法冒號豁免外，已於 `--profile law` 同步校準為 `WARN`（避免誤擋純人類報告，需嚴格攔截時可加 `--strict`），並在 `SKILL.md` 補上英美法／實務 IRAC 分流（`1b`，`--ignore R1`）。
+
+### 5.2 1,000 篇台灣官方期刊 Dev／Holdout 規則校準
+
+為在跨期刊未見語料上驗證規則精度且避免過擬合，於 [`eval/corpus_manifest.csv`](../eval/corpus_manifest.csv) 登記 1,000 篇台灣官方公開學術／政府期刊論文（僅存連結與 SHA-256 指紋，原始 PDF 不入版控），依期刊整批切分為零重疊的 **Dev（400 篇：法學 200＋社科 200）** 與 **Locked Holdout（600 篇：法學 300＋社科 300）**：
+
+- **僅依 Dev 診斷調整條件**：修正詞彙邊界誤報（如「瑞士法郎」「法國法雷奧」「俄羅斯法國」「法務部函請」）；將 `R7A` 順帶提及（`< 3` 次且無專節標題）與已附原文錨點者降為 `WARN`，保留無原文錨點之實質外法篇幅為 `BLOCK`；將 `R7B` 豁免題目／標題主軸國別並於 `--profile social` 降為 `WARN`；將 `R4A` 補上同案字號去重，並將註腳式引註與長篇幅實質敘述降為 `WARN`。Dev 400 篇 0-BLOCK 通過率由 **67.5% 提升至 83.2%**（法學 53.0% → 75.5%，社科 82.0% → 91.0%），法學 Dev `R7A BLOCK` 由 **32.0% 降至 4.5%**、`R7B BLOCK` 由 **3.0% 降至 0.5%**。
+- **鎖定規則後執行 600 篇 Holdout 盲測（零事後微調）**：全體 600 篇 0-BLOCK 通過率 **74.5%**（社科 Holdout **93.7%**、法學 Holdout **55.3%**），全體單條 `BLOCK` 規則觸發率全數低於 10%（`R4A` 9.3%、`R7A` 6.0%、`R2A` 5.5%、`R1A` 3.7%、`R9A` 2.7%、`R3A` 2.5%、`R6A` 1.7%、`R7B` 1.2%、`R4B` 1.0%、`R8D` 0.0%）。
+- **分層抽樣人工標註發現**：
+  - `R7B`（Holdout 法學 2.3%、社科 0.0%）與 `R7A`（Holdout 整體 6.0%、社科 0.3%；法學 `law-iias` 期刊在固定 `--readable-langs zh,en` 預設下為 18.0%，抽樣 30 筆零詞彙誤報，皆為實際分析德／日／法文外法卻未宣告對應語言與原文錨點，作者補傳 `--readable-langs` 即歸零）均符合精度門檻，維持校準後層級。
+  - `R4A` 在法學 Holdout PDF 上達 18.7%，隨機抽樣 30 筆中有 20 筆（66.7%）係因 `pdftotext` 將頁底編號註腳與多欄案例表混入正文段落所致；維持 Holdout 零洩漏紀律不事後補丁，將此現象列為 PDF 版面已知限制（精準檢查法學裁判引註建議優先傳 `.docx`），亦保留作為未來新語料輪次評估 PDF 模式降級之依據。
 
 ## 6. 踩過的坑
 
@@ -68,5 +83,6 @@ python3 -B scripts/check_coverage.py   # 規則覆蓋與改動行覆蓋
 
 ## 7. 已知限制與下一步
 
-- PDF 的註腳無法與內文分離，精準檢查註腳仍建議使用 `.docx`；PDF 簡報不含備忘稿欄位，系統會自動略過 `R5C` 檢查。
-- 已實作 Word／PDF 隱藏連結與 `R9D` AI 來源參數溫和提醒，以及模式 B 唯讀批次掃描（支援多檔／目錄／`.zip`）；下一步為 OOD 語料規則精度校準與跨模型行為回歸劇本。
+- PDF 的頁底編號註腳與多欄案例表在純文字抽出時無法與正文完全分離，可能造成法學 PDF 較容易觸發 `R4A`；精準檢查註腳與裁判評析建議改傳 `.docx`。PDF 簡報不含備忘稿欄位，系統會自動略過 `R5C` 檢查。
+- 防過擬合驗證規範、1,000 篇台灣官方期刊 `Dev/Holdout` 語料校準、`anchor-diff` 改寫錨點守恆檢查與 Antigravity 4 項煙霧測試皆已到位；後續可依 [驗證規範第 5 節](validation-protocol.md#5-跨模型-skill-行為煙霧測試4-項固定劇本) 補齊 Claude、ChatGPT、Gemini 實機複測紀錄。
+
