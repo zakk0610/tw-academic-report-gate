@@ -25,6 +25,8 @@ jobs:
         run: python3 -B scripts/lint_docs.py
       - name: Run behavioral test suite
         run: python3 -B scripts/test_verify_report.py
+      - name: Run website bridge tests
+        run: python3 -B web/test_bridge.py
       - name: Run eval harness tests & manifest check
         run: |
           python3 -B scripts/test_eval_harness.py

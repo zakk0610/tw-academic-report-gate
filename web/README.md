@@ -1,0 +1,37 @@
+# 報告自檢網站（web/）
+
+免安裝的網頁版，讓人貼上報告或上傳檔案就能跑 [verify_report.py](../scripts/verify_report.py) 的 `paper` 與 `citations` 檢查，並收集規則誤報與漏抓回饋。
+
+## 運作方式
+
+- 檢查在使用者瀏覽器內用 [Pyodide](https://pyodide.org/) 執行，報告內容不會上傳。
+- 網站直接載入 repo 裡同一份 `scripts/verify_report.py`（部署時複製進去），規則改了網站會自動同步，不用維護兩套程式。
+- 只有使用者按回饋按鈕、勾選「附上這一句」或送出漏抓回報時，才會把資料送到 Google Sheet（見 [apps-script/README.md](../apps-script/README.md)）。送出前會在瀏覽器端先遮蔽信箱、電話、身分證字號與學號。
+
+| 檔案 | 用途 |
+| :--- | :--- |
+| `index.html`／`style.css` | 頁面與樣式（報告自檢、書目清單、回報漏抓、隱私與安裝） |
+| `app.js` | 介面邏輯、個資遮蔽、送出回饋 |
+| `worker.js` | 背景執行 Pyodide（module worker），避免畫面卡住 |
+| `bridge.py` | Python 端橋接，呼叫 CLI 同一組函式並回傳 JSON |
+| `config.js` | 回饋網址（`feedbackEndpoint`）與 Pyodide 位置（`pyodideBase`） |
+| `test_bridge.py` | CI 測試，確認 `bridge.py` 與 `verify_report.py` 介面一致 |
+
+## 本機預覽
+
+```bash
+mkdir -p _site && cp web/*.html web/*.css web/*.js web/bridge.py scripts/verify_report.py _site/
+python3 -m http.server 8000 -d _site
+```
+
+然後開 `http://localhost:8000`。第一次檢查會從 jsDelivr 下載 Pyodide（約 10 MB，之後瀏覽器會快取）。
+
+## 部署
+
+推到 `main` 後，[.github/workflows/pages.yml](../.github/workflows/pages.yml) 會自動組裝並部署到 GitHub Pages。第一次需要在 repo 的 **Settings → Pages → Source** 選 **GitHub Actions**。
+
+## 已知限制
+
+- PDF 會在第一次使用時另外下載 `pypdf`，抽字品質比命令列的 `pdftotext` 差一些，註腳可能混進內文；掃描檔無法檢查。
+- 目前只提供 `paper` 與 `citations`；`slides`、`drill` 與教師初篩（`batch`）留待第二版。
+- 回饋用 `no-cors` 送到 Apps Script，瀏覽器讀不到回應，畫面上的「已送出」代表已發出請求，不保證寫入成功。
