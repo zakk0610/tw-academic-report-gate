@@ -1,4 +1,4 @@
-/* 法律／社科報告自檢 — front-end logic.
+/* 法律／社科報告檢查 — front-end logic.
  * Report text stays in the browser. Only explicit feedback actions call
  * sendFeedback(), and only when APP_CONFIG.feedbackEndpoint is set.
  */
@@ -131,7 +131,7 @@
     if (fileInput.files.length) {
       const f = fileInput.files[0];
       if (f.size > 20 * 1024 * 1024) {
-        status.innerHTML = '<span class="error">檔案超過 20 MB，請改傳文字或 Word 檔。</span>';
+        status.innerHTML = '<span class="error">檔案超過 20 MB，請改貼文字。</span>';
         return;
       }
       filename = f.name;
@@ -147,7 +147,7 @@
     }
     const opts = currentOptions();
     runBtn.disabled = true;
-    status.textContent = scriptVersion ? "檢查中…" : "第一次使用要載入檢查程式，約需 5–15 秒…";
+    status.textContent = scriptVersion ? "檢查中…" : "第一次使用需載入，約 5–15 秒…";
     try {
       await engineReady();
       status.textContent = filename.toLowerCase().endsWith(".pdf") ? "讀取 PDF 中…" : "檢查中…";
@@ -159,7 +159,7 @@
       );
       lastRun = { result, opts, filename };
       render(result, opts);
-      status.textContent = `完成，用了 ${((performance.now() - t0) / 1000).toFixed(1)} 秒`;
+      status.textContent = `完成（${((performance.now() - t0) / 1000).toFixed(1)} 秒）`;
     } catch (err) {
       status.innerHTML = "";
       const span = document.createElement("span");
@@ -172,9 +172,9 @@
   });
 
   function friendlyError(msg) {
-    if (/scan|掃描|no extractable|無法抽出/i.test(msg)) return "讀不到文字，可能是掃描圖片檔。請改傳 Word 檔或貼上文字。";
-    if (/BadZipFile|not a zip/i.test(msg)) return "檔案格式無法讀取，請確認是 .docx，或改貼上文字。";
-    if (/PYODIDE_LOAD_FAILED|importScripts|fetch|network|Failed to load/i.test(msg)) return "檢查程式載入失敗，可能是網路問題或被瀏覽器擋下。請確認網路後再按一次「開始檢查」。";
+    if (/scan|掃描|no extractable|無法抽出/i.test(msg)) return "讀不到文字，可能是掃描檔。請改用 Word 檔或貼上文字。";
+    if (/BadZipFile|not a zip/i.test(msg)) return "無法讀取這個檔案，請確認是 .docx，或改貼文字。";
+    if (/PYODIDE_LOAD_FAILED|importScripts|fetch|network|Failed to load/i.test(msg)) return "檢查程式載入失敗，請確認網路後再按一次「開始檢查」。";
     return `檢查失敗：${msg}`;
   }
 
@@ -195,7 +195,7 @@
     const box = $("#findings");
     box.innerHTML = "";
     if (!result.findings.length) {
-      box.innerHTML = '<div class="card empty">規則沒有抓到問題。規則不是萬能的，仍建議自己再讀一遍。</div>';
+      box.innerHTML = '<div class="card empty">沒抓到問題。規則有極限，交稿前仍建議再讀一遍。</div>';
     }
     const tpl = $("#tpl-finding");
     result.findings.forEach((f, i) => box.appendChild(buildFinding(tpl, f, i, opts)));
@@ -290,14 +290,14 @@
       (x) => x.url,
       (x) => [
         !x.has_access_date && "缺最後瀏覽日期",
-        x.has_ai_tracking && "連結帶有 AI 工具來源參數，請親自開啟原始頁面確認",
+        x.has_ai_tracking && "網址帶有 AI 工具標記，請自己開啟原頁確認",
       ].filter(Boolean),
     ],
     [
       "foreign_jurisdictions",
       "外國法",
       (x) => `${x.jurisdiction}（出現 ${x.mentions} 次）`,
-      (x) => [!x.has_original_anchor && "未見原文出處，請確認是自己讀原文或註明轉引"].filter(Boolean),
+      (x) => [!x.has_original_anchor && "找不到原文出處，請補上原文或註明轉引"].filter(Boolean),
     ],
   ];
 
@@ -339,7 +339,7 @@
       }
       box.appendChild(card);
     }
-    if (!total) box.innerHTML = '<div class="card empty">沒有抽出任何判決、法條、文獻或網址。</div>';
+    if (!total) box.innerHTML = '<div class="card empty">沒有找到判決、法條、文獻或網址。</div>';
   }
 
   $("#exportCitations").addEventListener("click", () => {
@@ -374,7 +374,7 @@
     const raw = $("#missedText").value.trim();
     if (raw.length < 10) {
       $("#missedPreviewBox").hidden = true;
-      alert("請至少貼上一句完整的段落。");
+      alert("請貼上至少一句完整的句子。");
       return;
     }
     $("#missedFinal").value = mask(raw).slice(0, 1500);

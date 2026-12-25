@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>法律／社科報告自檢</title>
-  <meta name="description" content="貼上報告或上傳 Word 檔，檢查論證結構、引註與書目問題。檢查在你的瀏覽器內完成，報告不會上傳。">
+  <title>法律／社科報告檢查</title>
+  <meta name="description" content="貼上報告或上傳 Word 檔，檢查論證結構、引註與書目。內容不會上傳。">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📑</text></svg>">
   <link rel="stylesheet" href="style.css">
   <script src="config.js"></script>
@@ -14,13 +14,13 @@
   <header class="site-header">
     <div class="wrap header-inner">
       <div>
-        <h1>法律／社科報告自檢</h1>
-        <p class="sub">檢查論證結構、引註與書目，交稿前先抓出問題</p>
+        <h1>法律／社科報告檢查</h1>
+        <p class="sub">交稿前，先檢查論證結構、引註與書目</p>
       </div>
-      <span class="badge-local" title="檢查在你的瀏覽器內完成">🔒 報告不會上傳</span>
+      <span class="badge-local" title="檢查在你的瀏覽器內完成">🔒 內容不會上傳</span>
     </div>
     <nav class="wrap tabs" role="tablist">
-      <button class="tab active" data-page="check" role="tab" aria-selected="true">報告自檢</button>
+      <button class="tab active" data-page="check" role="tab" aria-selected="true">檢查</button>
       <button class="tab" data-page="missed" role="tab" aria-selected="false">回報漏抓</button>
       <button class="tab" data-page="about" role="tab" aria-selected="false">隱私與安裝</button>
     </nav>
@@ -30,14 +30,14 @@
     <!-- ① 報告自檢 -->
     <section id="page-check" class="page active">
       <div class="card">
-        <label for="paste" class="label">貼上報告內容</label>
-        <textarea id="paste" rows="10" placeholder="直接貼上全文。保留章節標題（例如「壹、前言」「參、結論」）檢查會更準。"></textarea>
+        <label for="paste" class="label">貼上報告</label>
+        <textarea id="paste" rows="10" placeholder="貼上全文。保留章節標題（如「壹、前言」）會更準。"></textarea>
         <div class="row file-row">
-          <span class="muted">或選擇檔案：</span>
+          <span class="muted">或上傳檔案：</span>
           <input id="file" type="file" accept=".docx,.md,.txt,.pdf">
           <button id="clearFile" class="link-btn" hidden>改用貼上的文字</button>
         </div>
-        <p class="hint">建議上傳 Word（.docx），註腳與標題最完整。PDF 第一次使用需多下載約 1 MB 的讀取工具，掃描圖片檔無法檢查。</p>
+        <p class="hint">建議用 Word（.docx），註腳最完整。PDF 可能漏字，掃描檔讀不到文字。</p>
 
         <div class="options">
           <label class="opt">
@@ -49,7 +49,7 @@
             </select>
           </label>
           <fieldset class="opt langs">
-            <legend>你能直接讀懂、回頭核對的外文</legend>
+            <legend>你能讀原文的語言</legend>
             <label><input type="checkbox" value="en" checked> 英文</label>
             <label><input type="checkbox" value="de"> 德文</label>
             <label><input type="checkbox" value="ja"> 日文</label>
@@ -74,13 +74,13 @@
         </div>
 
         <div id="sub-findings" class="subpage active">
-          <p id="feedbackNotice" class="notice">每條提醒下方可以回答「有沒有幫助」。只會送出規則代碼與你的選擇，不會送出報告內容；你主動勾選時才會附上那一句。</p>
+          <p id="feedbackNotice" class="notice">每條提醒都能按「有幫助」或「誤報」。只送出規則代碼和你的選擇，不送出你的文字；勾選「附上這一句」才會附上原句。</p>
           <div id="findings"></div>
         </div>
 
         <div id="sub-citations" class="subpage">
           <div class="card">
-            <p class="muted">以下是報告中出現的判決、法條、文獻與網址。這份清單只把它們整理出來，<b>無法確認是否真的存在</b>，請逐筆回原資料庫（司法院裁判書系統、全國法規資料庫、華藝、月旦等）核對後打勾。</p>
+            <p class="muted">以下整理報告中的判決、法條、文獻與網址。清單<b>不會確認它們是否存在</b>，請逐筆到原資料庫（司法院裁判書系統、全國法規資料庫、華藝、月旦等）核對。</p>
             <div class="row">
               <button id="exportCitations">下載核對清單（.md）</button>
             </div>
@@ -94,8 +94,8 @@
     <section id="page-missed" class="page">
       <div class="card">
         <h2>回報漏抓</h2>
-        <p class="muted">有問題卻沒被抓到的段落，貼在這裡。這是改進檢查規則最需要的資料。</p>
-        <p class="notice">只會送出你貼在下面框裡的文字，網站不會讀取你的報告或其他資料。段落裡如果有人名，可以先改成「某甲」再送。</p>
+        <p class="muted">有問題卻沒被抓到的段落，請貼在這裡，這對改進規則最有幫助。</p>
+        <p class="notice">只會送出下面框裡的文字。有人名的話，可以先改成「某甲」。</p>
 
         <label class="label" for="missedText">段落內容（最多 1500 字）</label>
         <textarea id="missedText" rows="8" maxlength="1500"></textarea>
@@ -132,8 +132,8 @@
           <button id="missedPreview">預覽送出內容</button>
         </div>
         <div id="missedPreviewBox" class="preview" hidden>
-          <div class="label">實際送出的內容（可再修改）</div>
-          <p class="hint">內容裡如果有信箱或電話號碼，會自動換成〔 〕。</p>
+          <div class="label">將送出的內容（可修改）</div>
+          <p class="hint">信箱、電話會自動換成〔信箱〕〔電話〕。</p>
           <textarea id="missedFinal" rows="8" maxlength="1500"></textarea>
           <div class="row">
             <button id="missedSend" class="primary">確認送出</button>
@@ -146,37 +146,37 @@
     <!-- ⑦ 隱私與安裝 -->
     <section id="page-about" class="page">
       <div class="card prose">
-        <h2>報告會不會被收走？</h2>
-        <p><b>不會。</b>檢查程式會下載到你的瀏覽器裡執行，報告內容不會離開你的電腦。載入完成後即使斷網也能檢查。</p>
+        <h2>內容會上傳嗎？</h2>
+        <p><b>不會。</b>檢查在你的瀏覽器內完成，你貼的文字和選的檔案都不會上傳。載入後斷網也能用。</p>
 
-        <h3>哪些東西會送給開發者</h3>
+        <h3>哪些資料會送出</h3>
         <table class="plain">
           <thead><tr><th>情況</th><th>送出的內容</th></tr></thead>
           <tbody>
-            <tr><td>只是檢查報告</td><td>什麼都不送</td></tr>
-            <tr><td>按下「有幫助／寫法不同／誤報」</td><td>規則代碼、問題位置（例如「貳、實務見解 &gt; 第2段」）、你選的答案、報告類型、檢查程式版本</td></tr>
+            <tr><td>只是檢查</td><td>不上傳任何東西</td></tr>
+            <tr><td>按下回饋按鈕</td><td>規則代碼、問題位置（如「貳、實務見解 &gt; 第2段」）、你的選擇、報告類型、程式版本</td></tr>
             <tr><td>勾選「附上這一句」並按送出</td><td>上面的內容，加上你確認過的那一句和補充說明</td></tr>
             <tr><td>在「回報漏抓」按送出</td><td>你確認過的段落、問題分類與補充說明</td></tr>
           </tbody>
         </table>
-        <p>不會送出姓名或帳號，也不使用追蹤 Cookie。資料表不記錄連線位址（不過跟所有網站一樣，傳送時接收的 Google 伺服器看得到連線）。每次開啟網頁會產生一組隨機代碼，只用來把同一次檢查的回饋歸在一起，關掉網頁就失效。</p>
+        <p>不收姓名、帳號，也不用追蹤 Cookie。資料表不記錄 IP（但和所有網站一樣，接收的 Google 伺服器看得到連線）。每次開網頁會產生一組隨機代碼，只用來把同一次的回饋歸在一起，關掉就失效。</p>
 
         <h3>資料怎麼使用</h3>
         <ul>
           <li>只用來找出誤報與漏抓，改進檢查規則。</li>
           <li>不公開原句，不轉給第三方，也不用來判斷任何人是否抄襲或使用 AI。</li>
-          <li>送出時不需要帳號，資料不會對應到你本人，所以送出後無法個別刪除。段落裡有人名的話，建議先改成「某甲」。</li>
+          <li>送出不需帳號，資料對不到你本人，所以無法個別刪除。</li>
         </ul>
 
         <h3>檢查結果怎麼看</h3>
         <ul>
           <li><b>需修正</b>：結構或引註上較明確的問題，建議交稿前處理。</li>
           <li><b>提醒</b>：可能是風格差異，請自行判斷。</li>
-          <li>規則是程式比對出來的，一定會有誤判。課程或老師另有要求時，以課程要求為準。</li>
+          <li>規則是程式比對，一定有誤判。課程另有要求時，以課程為準。</li>
         </ul>
 
         <h2>安裝到 AI 助理</h2>
-        <p>這個網站只做規則檢查。想讓 AI 依照同一套規則幫你修改段落、模擬教授口試，可以把 Skill 裝到 Claude、ChatGPT、Gemini 或 Antigravity，步驟請看 <a id="repoLink" href="#" target="_blank" rel="noopener">GitHub 說明頁</a>。</p>
+        <p>網站只做規則檢查。想讓 AI 用同一套規則幫你改段落、模擬口試，可把 Skill 裝到 Claude、ChatGPT、Gemini 或 Antigravity，步驟見 <a id="repoLink" href="#" target="_blank" rel="noopener">GitHub 說明頁</a>。</p>
         <p class="muted small">檢查程式版本：<span id="versionText">載入後顯示</span></p>
       </div>
     </section>
@@ -195,12 +195,12 @@
       <div class="fb">
         <span class="muted fb-q">這條提醒：</span>
         <button class="fb-btn" data-verdict="TP">有幫助</button>
-        <button class="fb-btn" data-verdict="BORDERLINE">寫法不同，不算錯</button>
+        <button class="fb-btn" data-verdict="BORDERLINE">不算錯</button>
         <button class="fb-btn" data-verdict="FP">誤報</button>
         <span class="fb-done muted"></span>
       </div>
       <div class="attach" hidden>
-        <label class="attach-toggle"><input type="checkbox" class="attach-check"> 附上這一句給開發者看（可先修改）</label>
+        <label class="attach-toggle"><input type="checkbox" class="attach-check"> 附上這一句（可先修改）</label>
         <div class="attach-body" hidden>
           <textarea class="attach-text" rows="3" maxlength="500"></textarea>
           <input class="attach-note" type="text" maxlength="300" placeholder="補充說明（選填），例如：這是引用判決原文，不是我的論證">
