@@ -55,7 +55,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
 .tab { background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 12px; font: inherit; color: var(--muted); cursor: pointer; }
 .tab.active { color: var(--fg); border-bottom-color: var(--primary); font-weight: 600; }
 
-main { padding-top: 16px; padding-bottom: 48px; }
+main { padding-top: 16px; padding-bottom: 24px; }
 .page { display: none; }
 .page.active { display: block; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 12px; }
@@ -138,3 +138,4 @@ table.plain { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 table.plain th, table.plain td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .empty { text-align: center; color: var(--muted); padding: 24px; }
 .error { color: var(--block); }
+.site-footer { border-top: 1px solid var(--border); padding: 14px 0 28px; color: var(--muted); font-size: 0.85rem; }
