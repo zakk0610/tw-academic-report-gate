@@ -10,5 +10,9 @@
 - Keep the live GitHub Pages URL (`https://zakk0610.github.io/tw-academic-report-gate/`) linked near the top of `README.md`.
 - Whenever button, tab, or checkbox labels change in `web/index.html`, update matching label references in `web/README.md` and `apps-script/README.md` in the same change.
 
+## Rule Evidence & Validation Gate
+- **No unverified new rules or checklists**: Any new checking rule (in `scripts/verify_report.py`), Skill audit/rubric rule (in `SKILL.md` or `references/*.md`), or web/CLI guidance rule MUST cite an explicit authoritative literature or official source (e.g., official Taiwan statute/court metadata, published citation manual/journal style guide, or peer-reviewed methodology) AND pass empirical validation on real corpus data per `docs/validation-protocol.md` (measuring hit rate and false-positive rate against `Dev`/`Holdout` or labeled real reports) before it may be merged or released.
+- Never invent or hardcode legal/academic review rules solely from LLM prior knowledge or synthetic examples. If a candidate rule lacks a cited source or empirical data validation, keep it strictly as a proposal and do not ship it.
+
 ## Pre-Push Verification
 - Run all repository gates before pushing: `verify_report.py doctor`, `lint_docs.py`, `test_verify_report.py`, `test_eval_harness.py`, `eval_harness.py check-manifest`, `check_coverage.py`, and `web/test_bridge.py`.
