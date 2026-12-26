@@ -154,6 +154,24 @@
   }
 
   let lastRun = null;
+  let lastPaperSource = null;
+
+  function updatePaperReuseHint() {
+    const hint = $("#reuseCheckPaperHint");
+    if (!hint) return;
+    if (fileInput.files.length) {
+      hint.textContent = `目前「檢查」分頁已選檔案：${fileInput.files[0].name}`;
+    } else if (paste.value.trim()) {
+      hint.textContent = `目前「檢查」分頁已貼上報告文字（約 ${paste.value.trim().length} 字）`;
+    } else if (lastPaperSource) {
+      hint.textContent = `沿用上次檢查的報告：${lastPaperSource.filename === "input.md" ? "貼上的報告文字" : lastPaperSource.filename}`;
+    } else {
+      hint.textContent = "目前「檢查」分頁尚未載入報告，也可於下方另選檔案。";
+    }
+  }
+  paste.addEventListener("input", updatePaperReuseHint);
+  fileInput.addEventListener("change", updatePaperReuseHint);
+  $("#clearFile").addEventListener("click", updatePaperReuseHint);
 
   $("#run").addEventListener("click", async () => {
     const status = $("#status");
@@ -176,6 +194,8 @@
       filename = "input.md";
       bytes = new TextEncoder().encode(text).buffer;
     }
+    lastPaperSource = { filename, bytes: bytes.slice(0) };
+    updatePaperReuseHint();
     const opts = currentOptions();
     runBtn.disabled = true;
     status.textContent = scriptVersion ? "檢查中……" : "第一次使用要先載入檢查程式，約 5–15 秒……";
@@ -561,4 +581,678 @@
       missedStatus.textContent = err.message;
     }
   });
+
+  // ---------------------------------------------------------------- practice (slides + drill + stage timer)
+  const SAMPLE_SLIDES = `# 數位平台個人資料告知義務評析
+
+---
+
+## 報告架構與時間分配（20 分鐘）
+- 問題意識與架構（2 分鐘）
+- 個資法告知義務沿革（3 分鐘）
+- 代表判決與核心爭點評析（10 分鐘）
+- 結論與修法建議（3 分鐘，留 2 分鐘緩衝）
+Notes: 今天報告共 20 分鐘，會把背景壓在 5 分鐘內，重點放在代表判決評析與具體建議。
+
+---
+
+## 立法沿革回顧
+- 民國 84 年電腦處理個人資料保護法
+- 民國 99 年改制個人資料保護法
+- 111 年憲判字第 13 號強化資訊隱私權保障
+Notes: 這頁只交代與告知義務直接相關的修法節點，不細講早年法制史。
+
+---
+
+## 實務爭議：告知範圍為何從嚴認定？
+- 最高法院 110 年度台上字第 1234 號判決、最高法院 109 年度台上字第 567 號判決與臺灣高等法院 108 年度上字第 89 號判決均認為應從嚴認定告知範圍。
+- 核心爭點：概括同意條款是否符合個資法第 8 條
+Notes: 這頁對照實務見解與本文對概括同意條款的批評，刻意留一條直抄原文的句子示範 R5B 檢查。
+
+---
+
+## 結論與修法建議
+- 平台收集行為紀錄須明示具體用途與保存期間
+- 明確化舉證責任由資料蒐集者負擔
+Notes: 最後收束核心回答，若現場剩三分鐘會跳過次要案例直接切到這頁。`;
+
+  const ROLE_LABELS = {
+    cover: "封面",
+    outline: "大綱",
+    background: "背景／沿革",
+    core: "核心分析",
+    conclusion: "結論／建議",
+    references: "參考文獻",
+  };
+
+  $$(".psubtab").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      $$(".psubtab").forEach((b) => b.classList.toggle("active", b === btn));
+      $$(".psubpage").forEach((p) => p.classList.toggle("active", p.id === `psub-${btn.dataset.psub}`));
+    })
+  );
+
+  const slidesFileInput = $("#slidesFile");
+  const slidesPaste = $("#slidesPaste");
+  const practicePaperFile = $("#practicePaperFile");
+  const talkMinutesInput = $("#talkMinutes");
+
+  slidesFileInput.addEventListener("change", () => {
+    const has = slidesFileInput.files.length > 0;
+    $("#clearSlidesFile").hidden = !has;
+    slidesPaste.disabled = has;
+  });
+  $("#clearSlidesFile").addEventListener("click", () => {
+    slidesFileInput.value = "";
+    $("#clearSlidesFile").hidden = true;
+    slidesPaste.disabled = false;
+  });
+  practicePaperFile.addEventListener("change", () => {
+    $("#clearPracticePaper").hidden = !practicePaperFile.files.length;
+  });
+  $("#clearPracticePaper").addEventListener("click", () => {
+    practicePaperFile.value = "";
+    $("#clearPracticePaper").hidden = true;
+  });
+
+  function currentTalkMinutes() {
+    const n = parseInt(talkMinutesInput.value, 10);
+    return Number.isFinite(n) && n >= 1 ? Math.min(120, n) : 20;
+  }
+
+  function syncMinutePresets(mins) {
+    $$(".min-preset").forEach((b) => b.classList.toggle("active", Number(b.dataset.min) === mins));
+  }
+  $$(".min-preset").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      talkMinutesInput.value = btn.dataset.min;
+      syncMinutePresets(Number(btn.dataset.min));
+      renderStageConfig();
+    })
+  );
+  talkMinutesInput.addEventListener("change", () => {
+    const mins = currentTalkMinutes();
+    talkMinutesInput.value = String(mins);
+    syncMinutePresets(mins);
+    renderStageConfig();
+  });
+
+  async function resolveSlidesInput() {
+    if (slidesFileInput.files.length) {
+      const f = slidesFileInput.files[0];
+      if (f.size > 20 * 1024 * 1024) throw new Error("簡報檔超過 20 MB，請改貼 Markdown 簡報。");
+      return { filename: f.name, bytes: await f.arrayBuffer() };
+    }
+    const text = slidesPaste.value.trim();
+    if (!text) return null;
+    return { filename: "slides.md", bytes: new TextEncoder().encode(text).buffer };
+  }
+
+  async function resolvePracticePaperInput() {
+    if (practicePaperFile.files.length) {
+      const f = practicePaperFile.files[0];
+      if (f.size > 20 * 1024 * 1024) throw new Error("報告檔超過 20 MB，請改貼文字。");
+      return { filename: f.name, bytes: await f.arrayBuffer() };
+    }
+    if ($("#reuseCheckPaper").checked) {
+      if (fileInput.files.length) {
+        const f = fileInput.files[0];
+        if (f.size <= 20 * 1024 * 1024) return { filename: f.name, bytes: await f.arrayBuffer() };
+      }
+      const pText = paste.value.trim();
+      if (pText) return { filename: "input.md", bytes: new TextEncoder().encode(pText).buffer };
+      if (lastPaperSource) return { filename: lastPaperSource.filename, bytes: lastPaperSource.bytes.slice(0) };
+    }
+    return null;
+  }
+
+  function renderReadonlyFinding(f) {
+    const card = document.createElement("article");
+    card.className = "card finding";
+    const head = document.createElement("div");
+    head.className = "finding-head";
+    const sev = document.createElement("span");
+    sev.className = `sev ${f.severity === "BLOCK" ? "block" : "warn"}`;
+    sev.textContent = f.severity === "BLOCK" ? "需修正" : "提醒";
+    const rule = document.createElement("code");
+    rule.className = "rule";
+    rule.textContent = f.rule_id;
+    const loc = document.createElement("span");
+    loc.className = "loc muted";
+    loc.textContent = f.location;
+    head.append(sev, rule, loc);
+
+    const msg = document.createElement("p");
+    msg.className = "msg";
+    msg.textContent = f.message;
+    const excerpt = document.createElement("blockquote");
+    excerpt.className = "excerpt";
+    excerpt.textContent = f.excerpt;
+    const fix = document.createElement("p");
+    fix.className = "fix";
+    const fixLabel = document.createElement("span");
+    fixLabel.className = "muted";
+    fixLabel.textContent = "怎麼改：";
+    const fixText = document.createElement("span");
+    fixText.textContent = f.fix;
+    fix.append(fixLabel, fixText);
+    card.append(head, msg, excerpt, fix);
+    return card;
+  }
+
+  function renderSlideResults(slidesRes, minutes) {
+    const metricsBox = $("#slideMetrics");
+    const findingsBox = $("#slideFindings");
+    const outlineWrap = $("#slideOutlineWrap");
+    const outlineBody = $("#slideOutlineBody");
+    findingsBox.innerHTML = "";
+    outlineBody.innerHTML = "";
+
+    if (!slidesRes) {
+      metricsBox.innerHTML = `<p class="muted">本次未提供簡報，已依書面報告產出 Q1–Q5 口試考點與模擬口試 Prompt。補上簡報後可再比對配時與直抄原文。</p>`;
+      outlineWrap.hidden = true;
+      return;
+    }
+
+    const st = slidesRes.stats || {};
+    const contentCount = st.content_slides || 0;
+    const bgCount = st.background_slides || 0;
+    const bgPct = contentCount ? `${Math.round((bgCount / contentCount) * 100)}%` : "0%";
+    const notesText = st.notes_supported
+      ? `${st.slides_with_notes || 0}/${st.total_slides || 0} 頁（約 ${((st.total_notes_spoken_units || 0) / 210).toFixed(1)} 分）`
+      : "PDF 無備忘稿欄";
+    const bgLimitMin = Math.max(1, Math.round(minutes * 0.25));
+    const coreEndMin = Math.max(bgLimitMin + 1, Math.round(minutes * 0.75));
+    const conclEndMin = Math.max(coreEndMin + 1, Math.round(minutes * 0.9));
+
+    metricsBox.innerHTML = "";
+    const grid = document.createElement("div");
+    grid.className = "metrics-grid";
+    const cards = [
+      ["總頁數／實質頁", `${st.total_slides || 0}／${contentCount} 頁`],
+      ["背景沿革佔比", `${bgCount} 頁（${bgPct}，上限 25%）`],
+      ["核心／結論頁", `${st.core_slides || 0}／${st.conclusion_slides || 0} 頁`],
+      ["備忘稿覆蓋", notesText],
+    ];
+    for (const [k, v] of cards) {
+      const box = document.createElement("div");
+      box.className = "metric-box";
+      const ks = document.createElement("span");
+      ks.className = "metric-k";
+      ks.textContent = k;
+      const vs = document.createElement("span");
+      vs.className = "metric-v";
+      vs.textContent = v;
+      box.append(ks, vs);
+      grid.appendChild(box);
+    }
+    const paceHint = document.createElement("p");
+    paceHint.className = "hint";
+    paceHint.textContent = `${minutes} 分鐘建議檢查點：第 ${bgLimitMin} 分鐘結束背景 → 第 ${coreEndMin} 分鐘結束核心分析 → 第 ${conclEndMin} 分鐘講完結論（留緩衝時間）。${st.paper_crosscheck_enabled ? " 已同步比對書面報告（R5B）。" : ""}`;
+    metricsBox.append(grid, paceHint);
+
+    if (!slidesRes.findings.length) {
+      findingsBox.innerHTML = '<div class="card empty">簡報結構與配時沒抓到問題。上台前仍建議開下方分段計時器從頭試講一次。</div>';
+    } else {
+      slidesRes.findings.forEach((f) => findingsBox.appendChild(renderReadonlyFinding(f)));
+    }
+
+    const outline = slidesRes.slides_outline || [];
+    if (outline.length) {
+      outlineWrap.hidden = false;
+      for (const s of outline) {
+        const tr = document.createElement("tr");
+        const tdIdx = document.createElement("td");
+        tdIdx.textContent = `#${s.index}`;
+        const tdRole = document.createElement("td");
+        const tag = document.createElement("span");
+        tag.className = `role-tag role-${s.role}`;
+        tag.textContent = ROLE_LABELS[s.role] || s.role;
+        tdRole.appendChild(tag);
+        const tdTitle = document.createElement("td");
+        tdTitle.textContent = s.title;
+        const tdChars = document.createElement("td");
+        tdChars.textContent = `${s.char_count} 字`;
+        tr.append(tdIdx, tdRole, tdTitle, tdChars);
+        outlineBody.appendChild(tr);
+      }
+    } else {
+      outlineWrap.hidden = true;
+    }
+  }
+
+  function buildOralDefensePrompt(drillRes) {
+    const plan = drillRes.plan || {};
+    const mins = drillRes.target_minutes || 20;
+    const slots = plan.exam_blueprint || [];
+    const lines = [
+      "請扮演台灣法學院指導教授，依照下方從我稿件抽出的真實考點，進行「一問一答」模擬口試演練。",
+      "",
+      "【互動硬規則（請嚴格遵守）】",
+      "1. 一次只問 1 題（共 5 題，依序對應 Q1 到 Q5），丟出第 1 題後立刻停住等我回答，不要一次列出 5 題。",
+      "2. 禁止編造不存在的判決字號或法條；每題必須緊扣下方真實考點。",
+      "3. 收到我回答後，先抓出最模糊或最容易被評審質疑的缺口，追問 1 輪（1 句即可）再停住等我回應。",
+      "4. 追問結束後給 3 行直白講評（不要空泛稱讚）：判定（過關／險過／破功）、最危險的破綻一句、60 秒答題骨架（結論 → 核心法條／判決理由 → 適用界線），接著拋出下一題。",
+      `5. 5 題全部結束後，幫我整理一份「上台急救卡」（最弱 3 題的 60 秒答題骨架與切忌踩雷句，加上 ${mins} 分鐘場次剩 3 分鐘響鈴時的跳頁應變表）。`,
+      "",
+      `【本次稿件真實考點（目標報告時間：${mins} 分鐘）】`,
+    ];
+    for (const s of slots) {
+      lines.push(`- ${s.slot}`);
+      lines.push(`  抽考點：${s.target}`);
+      lines.push(`  追問方向：${s.angle}`);
+    }
+    const auths = plan.cited_authorities || [];
+    if (auths.length) {
+      lines.push("", "【稿件實際引用裁判／法源】");
+      auths.forEach((a) => lines.push(`- ${a.authority}（${a.location}）`));
+    }
+    const fjs = plan.foreign_jurisdictions || [];
+    if (fjs.length) {
+      lines.push("", "【稿件涉及之外國法制】");
+      fjs.forEach((f) => lines.push(`- ${f.jurisdiction}（出現 ${f.mentions} 次，${f.has_original_anchor ? "已見原文錨點" : "未見原文錨點"}）`));
+    }
+    const sh = plan.slide_hotspots || {};
+    if (sh.total_slides) {
+      lines.push("", `【簡報熱點（共 ${sh.total_slides} 頁）】`);
+      if (sh.densest_slide) lines.push(`- 字數最多頁：#${sh.densest_slide.index} ${sh.densest_slide.title}（${sh.densest_slide.char_count} 字）`);
+      if (sh.background_slides && sh.background_slides.length) lines.push(`- 背景／沿革頁：${sh.background_slides.join("、")}`);
+    }
+    lines.push("", "請現在直接從【第 1 / 5 題】開始發問並停住等我回答。");
+    return lines.join("\n");
+  }
+
+  function renderDrillResults(drillRes) {
+    const plan = drillRes.plan || {};
+    const cardsBox = $("#drillCards");
+    const evBox = $("#drillEvidence");
+    cardsBox.innerHTML = "";
+
+    const slots = plan.exam_blueprint || [];
+    for (const s of slots) {
+      const card = document.createElement("article");
+      card.className = "card";
+      const head = document.createElement("div");
+      head.className = "drill-card-head";
+      const title = document.createElement("span");
+      title.className = "drill-slot";
+      title.textContent = s.slot;
+      const timeBadge = document.createElement("span");
+      timeBadge.className = "drill-time";
+      timeBadge.textContent = s.slot.startsWith("Q4") ? "建議 30 秒口說" : "建議 45–60 秒口說";
+      head.append(title, timeBadge);
+
+      const target = document.createElement("p");
+      target.className = "drill-target";
+      const tLabel = document.createElement("b");
+      tLabel.textContent = "抽考點：";
+      target.append(tLabel, document.createTextNode(s.target));
+
+      const angle = document.createElement("p");
+      angle.className = "drill-angle";
+      angle.textContent = `追問方向：${s.angle}`;
+
+      const note = document.createElement("details");
+      note.className = "drill-note";
+      const sum = document.createElement("summary");
+      sum.textContent = "寫下我的答題骨架（只留本機瀏覽器）";
+      const ta = document.createElement("textarea");
+      ta.rows = 3;
+      ta.placeholder = "結論一句 → 核心法條／判決理由 → 適用界線收尾";
+      note.append(sum, ta);
+
+      card.append(head, target, angle, note);
+      cardsBox.appendChild(card);
+    }
+
+    const evLines = [];
+    if (plan.cited_authorities && plan.cited_authorities.length) {
+      evLines.push(`實際引用裁判／法源：${plan.cited_authorities.map((a) => a.authority).join("、")}`);
+    }
+    if (plan.foreign_jurisdictions && plan.foreign_jurisdictions.length) {
+      evLines.push(
+        `涉及外國法：${plan.foreign_jurisdictions.map((f) => `${f.jurisdiction}（${f.has_original_anchor ? "有原文錨點" : "未見原文錨點"}）`).join("、")}`
+      );
+    }
+    if (plan.slide_hotspots && plan.slide_hotspots.densest_slide) {
+      const ds = plan.slide_hotspots.densest_slide;
+      evLines.push(`字數最多投影片：#${ds.index}「${ds.title}」（${ds.char_count} 字）`);
+    }
+    if (evLines.length) {
+      evBox.hidden = false;
+      evBox.innerHTML = "";
+      const h = document.createElement("h3");
+      h.style.marginTop = "0";
+      h.textContent = "從稿件抽出的真實素材";
+      const ul = document.createElement("ul");
+      ul.style.margin = "0";
+      ul.style.paddingLeft = "18px";
+      for (const line of evLines) {
+        const li = document.createElement("li");
+        li.className = "small";
+        li.textContent = line;
+        ul.appendChild(li);
+      }
+      evBox.append(h, ul);
+    } else {
+      evBox.hidden = true;
+    }
+
+    $("#drillPromptText").value = buildOralDefensePrompt(drillRes);
+    $("#copyDrillStatus").textContent = "";
+  }
+
+  $("#copyDrillPrompt").addEventListener("click", async () => {
+    const ta = $("#drillPromptText");
+    const st = $("#copyDrillStatus");
+    const text = ta.value.trim();
+    if (!text) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        ta.select();
+        document.execCommand("copy");
+      }
+      st.textContent = "已複製！直接貼到 ChatGPT、Claude 或 Gemini 就能開始口試演練。";
+    } catch (_) {
+      ta.select();
+      st.textContent = "已全選文字，請按 Ctrl+C／Cmd+C 複製。";
+    }
+  });
+
+  $("#runPractice").addEventListener("click", async () => {
+    const status = $("#practiceStatus");
+    const btn = $("#runPractice");
+    const minutes = currentTalkMinutes();
+    let slidesInput, paperInput;
+    try {
+      slidesInput = await resolveSlidesInput();
+      paperInput = await resolvePracticePaperInput();
+    } catch (err) {
+      status.innerHTML = `<span class="error">${err.message}</span>`;
+      return;
+    }
+    if (!slidesInput && !paperInput) {
+      status.innerHTML = '<span class="error">請先貼上或選擇簡報，或先在「檢查」分頁載入報告。</span>';
+      return;
+    }
+
+    btn.disabled = true;
+    status.textContent = scriptVersion ? "分析中……" : "第一次使用要先載入檢查程式，約 5–15 秒……";
+    try {
+      await engineReady();
+      status.textContent = "分析簡報配時與抽出口試考點中……";
+      const t0 = performance.now();
+
+      let slidesRes = null;
+      if (slidesInput) {
+        const sBuf = slidesInput.bytes.slice(0);
+        const pBuf = paperInput ? paperInput.bytes.slice(0) : null;
+        const transfer = pBuf ? [sBuf, pBuf] : [sBuf];
+        slidesRes = await call(
+          "slides",
+          {
+            slidesFilename: slidesInput.filename,
+            slidesBytes: sBuf,
+            minutes,
+            paperFilename: paperInput ? paperInput.filename : "",
+            paperBytes: pBuf,
+            ignore: "",
+          },
+          transfer
+        );
+      }
+
+      const dPaperBuf = paperInput ? paperInput.bytes.slice(0) : null;
+      const dSlidesBuf = slidesInput ? slidesInput.bytes.slice(0) : null;
+      const dTransfer = [dPaperBuf, dSlidesBuf].filter(Boolean);
+      const drillRes = await call(
+        "drill",
+        {
+          paperFilename: paperInput ? paperInput.filename : "",
+          paperBytes: dPaperBuf,
+          slidesFilename: slidesInput ? slidesInput.filename : "",
+          slidesBytes: dSlidesBuf,
+          minutes,
+        },
+        dTransfer
+      );
+
+      $("#practiceResults").hidden = false;
+      const summary = $("#practiceSummary");
+      summary.innerHTML = "";
+      if (slidesRes) {
+        const blocks = slidesRes.findings.filter((f) => f.severity === "BLOCK").length;
+        const warns = slidesRes.findings.length - blocks;
+        if (!slidesRes.findings.length) {
+          summary.insertAdjacentHTML("beforeend", '<span class="pill ok">簡報配時沒抓到問題</span>');
+        } else {
+          if (blocks) summary.insertAdjacentHTML("beforeend", `<span class="pill block">簡報需修正 ${blocks}</span>`);
+          if (warns) summary.insertAdjacentHTML("beforeend", `<span class="pill warn">簡報提醒 ${warns}</span>`);
+        }
+      }
+      summary.insertAdjacentHTML("beforeend", `<span class="pill ok">已抽出 Q1–Q5 考點</span>`);
+
+      renderSlideResults(slidesRes, minutes);
+      renderDrillResults(drillRes);
+      $(`.psubtab[data-psub="${slidesRes ? "slides" : "drill"}"]`).click();
+      status.textContent = `完成（${((performance.now() - t0) / 1000).toFixed(1)} 秒）`;
+    } catch (err) {
+      status.innerHTML = "";
+      const span = document.createElement("span");
+      span.className = "error";
+      span.textContent = friendlyError(err.message);
+      status.appendChild(span);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#loadSamplePractice").addEventListener("click", () => {
+    slidesFileInput.value = "";
+    $("#clearSlidesFile").hidden = true;
+    slidesPaste.disabled = false;
+    slidesPaste.value = SAMPLE_SLIDES;
+    if (!fileInput.files.length && !paste.value.trim()) {
+      paste.value = SAMPLE_REPORT;
+      updatePaperReuseHint();
+    }
+    $("#reuseCheckPaper").checked = true;
+    talkMinutesInput.value = "20";
+    syncMinutePresets(20);
+    renderStageConfig();
+    $("#runPractice").click();
+  });
+
+  // ---------------------------------------------------------------- stage timer
+  function buildStages(minutes) {
+    const totalSec = Math.max(60, Math.round(minutes * 60));
+    const specs = [
+      ["1. 開場架構", 0.0, 0.1],
+      ["2. 背景沿革", 0.1, 0.25],
+      ["3. 核心分析", 0.25, 0.75],
+      ["4. 結論建議", 0.75, 0.9],
+      ["5. 安全緩衝", 0.9, 1.0],
+    ];
+    return specs.map(([name, sFrac, eFrac]) => ({
+      name,
+      startSec: Math.round(totalSec * sFrac),
+      endSec: Math.round(totalSec * eFrac),
+    }));
+  }
+
+  function formatMMSS(sec) {
+    const neg = sec < 0;
+    const abs = Math.abs(Math.floor(sec));
+    const m = String(Math.floor(abs / 60)).padStart(2, "0");
+    const s = String(abs % 60).padStart(2, "0");
+    return `${neg ? "-" : ""}${m}:${s}`;
+  }
+
+  function playGentleBeep(freq = 660) {
+    if (!$("#timerBeep").checked) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.2);
+    } catch (_) { /* ignore audio restrictions */ }
+  }
+
+  let timerRunning = false;
+  let timerStartMs = 0;
+  let timerElapsedMs = 0;
+  let timerId = null;
+  let lastStageIdx = -1;
+  let warned3Min = false;
+
+  function stageIndexFor(elapsedSec, stages) {
+    for (let i = 0; i < stages.length; i++) {
+      if (elapsedSec < stages[i].endSec) return i;
+    }
+    return stages.length;
+  }
+
+  function renderStageConfig() {
+    const mins = currentTalkMinutes();
+    const stages = buildStages(mins);
+    const box = $("#timerStages");
+    box.innerHTML = "";
+    stages.forEach((st, idx) => {
+      const div = document.createElement("div");
+      div.className = "timer-stage";
+      div.dataset.idx = String(idx);
+      const name = document.createElement("span");
+      name.className = "timer-stage-name";
+      name.textContent = st.name;
+      const range = document.createElement("span");
+      range.className = "timer-stage-range";
+      range.textContent = `${formatMMSS(st.startSec)}–${formatMMSS(st.endSec)}`;
+      div.append(name, range);
+      box.appendChild(div);
+    });
+    updateTimerDisplay();
+  }
+
+  function updateTimerDisplay() {
+    const mins = currentTalkMinutes();
+    const totalSec = Math.max(60, mins * 60);
+    const stages = buildStages(mins);
+    const nowElapsedMs = timerRunning ? timerElapsedMs + (performance.now() - timerStartMs) : timerElapsedMs;
+    const elapsedSec = nowElapsedMs / 1000;
+    const remainingSec = totalSec - elapsedSec;
+
+    const disp = $("#timerDisplay");
+    const countdown = $("#timerCountdown").checked;
+    disp.textContent = countdown ? formatMMSS(remainingSec) : formatMMSS(elapsedSec);
+
+    const fill = $("#timerBarFill");
+    const pct = Math.min(100, (elapsedSec / totalSec) * 100);
+    fill.style.width = `${pct.toFixed(1)}%`;
+
+    const isOver = elapsedSec >= totalSec;
+    const isLast3Min = !isOver && totalSec >= 300 && remainingSec <= 180 && elapsedSec > 0;
+    disp.classList.toggle("over", isOver);
+    disp.classList.toggle("warn", isLast3Min);
+    fill.classList.toggle("over", isOver);
+    fill.classList.toggle("warn", isLast3Min);
+
+    const alertEl = $("#timerAlert");
+    if (isOver) {
+      alertEl.hidden = false;
+      alertEl.className = "timer-alert over";
+      alertEl.textContent = "已超過預計報告時間，請立即收束結論。";
+    } else if (isLast3Min) {
+      alertEl.hidden = false;
+      alertEl.className = "timer-alert";
+      alertEl.textContent = "剩餘不到 3 分鐘：建議跳過次要案例頁，直接切入研究結果與結論。";
+      if (!warned3Min && timerRunning) {
+        warned3Min = true;
+        playGentleBeep(880);
+      }
+    } else {
+      alertEl.hidden = true;
+    }
+
+    const idx = elapsedSec === 0 && !timerRunning ? -1 : stageIndexFor(elapsedSec, stages);
+    const labelEl = $("#timerStageLabel");
+    if (idx === -1) {
+      labelEl.className = "pill ok";
+      labelEl.textContent = "準備開始";
+    } else if (idx >= stages.length) {
+      labelEl.className = "pill block";
+      labelEl.textContent = "已超時";
+    } else {
+      labelEl.className = idx === 4 ? "pill warn" : "pill ok";
+      labelEl.textContent = stages[idx].name;
+    }
+
+    if (timerRunning && idx !== lastStageIdx && lastStageIdx !== -1) {
+      playGentleBeep(idx >= stages.length ? 520 : 660);
+    }
+    if (timerRunning) lastStageIdx = idx;
+
+    $$("#timerStages .timer-stage").forEach((el, i) => {
+      el.classList.toggle("current", i === idx);
+      el.classList.toggle("done", idx !== -1 && i < idx);
+    });
+  }
+
+  $("#timerToggle").addEventListener("click", () => {
+    if (!timerRunning) {
+      timerRunning = true;
+      timerStartMs = performance.now();
+      $("#timerToggle").textContent = "暫停";
+      $("#timerLap").disabled = false;
+      updateTimerDisplay();
+      timerId = setInterval(updateTimerDisplay, 250);
+    } else {
+      timerElapsedMs += performance.now() - timerStartMs;
+      timerRunning = false;
+      clearInterval(timerId);
+      timerId = null;
+      $("#timerToggle").textContent = "繼續計時";
+      updateTimerDisplay();
+    }
+  });
+
+  $("#timerLap").addEventListener("click", () => {
+    const mins = currentTalkMinutes();
+    const stages = buildStages(mins);
+    const nowElapsedSec = (timerRunning ? timerElapsedMs + (performance.now() - timerStartMs) : timerElapsedMs) / 1000;
+    const idx = stageIndexFor(nowElapsedSec, stages);
+    const stageName = idx < stages.length ? stages[idx].name : "超時區段";
+    const laps = $("#timerLaps");
+    laps.hidden = false;
+    const li = document.createElement("li");
+    li.textContent = `第 ${laps.children.length + 1} 次換段：${formatMMSS(nowElapsedSec)}（當時進度：${stageName}）`;
+    laps.appendChild(li);
+  });
+
+  $("#timerReset").addEventListener("click", () => {
+    timerRunning = false;
+    timerElapsedMs = 0;
+    lastStageIdx = -1;
+    warned3Min = false;
+    clearInterval(timerId);
+    timerId = null;
+    $("#timerToggle").textContent = "開始計時";
+    $("#timerLap").disabled = true;
+    $("#timerLaps").innerHTML = "";
+    $("#timerLaps").hidden = true;
+    updateTimerDisplay();
+  });
+  $("#timerCountdown").addEventListener("change", updateTimerDisplay);
+
+  renderStageConfig();
 })();

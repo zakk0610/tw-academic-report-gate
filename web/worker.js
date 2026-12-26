@@ -51,6 +51,19 @@ async function ensurePdf(py) {
 
 let pyodideBase = null;
 
+async function writeTemp(py, stem, filename, bytes) {
+  const ext = (filename.match(/\.[^.]+$/) || [".txt"])[0].toLowerCase();
+  if (ext === ".pdf") await ensurePdf(py);
+  const path = `/tmp/${stem}${ext}`;
+  py.FS.writeFile(path, new Uint8Array(bytes));
+  return path;
+}
+
+function safeUnlink(py, path) {
+  if (!path) return;
+  try { py.FS.unlink(path); } catch (_) { /* already gone */ }
+}
+
 self.onmessage = async (event) => {
   const { id, type, payload } = event.data;
   try {
@@ -66,15 +79,48 @@ self.onmessage = async (event) => {
     }
     if (type === "check") {
       const { filename, bytes, profile, readableLangs, ignore } = payload;
-      const ext = (filename.match(/\.[^.]+$/) || [".txt"])[0].toLowerCase();
-      if (ext === ".pdf") await ensurePdf(py);
-      const path = `/tmp/input${ext}`;
-      py.FS.writeFile(path, new Uint8Array(bytes));
+      const path = await writeTemp(py, "input", filename, bytes);
       try {
         const out = bridge.run_check(path, profile, readableLangs, ignore);
         self.postMessage({ id, ok: true, result: { ...JSON.parse(out), version } });
       } finally {
-        try { py.FS.unlink(path); } catch (_) { /* already gone */ }
+        safeUnlink(py, path);
+      }
+      return;
+    }
+    if (type === "slides") {
+      const { slidesFilename, slidesBytes, minutes, paperFilename, paperBytes, ignore } = payload;
+      let slidesPath = "";
+      let paperPath = "";
+      try {
+        slidesPath = await writeTemp(py, "slides", slidesFilename, slidesBytes);
+        if (paperFilename && paperBytes) {
+          paperPath = await writeTemp(py, "paper", paperFilename, paperBytes);
+        }
+        const out = bridge.run_slides(slidesPath, Number(minutes) || 20, paperPath, ignore || "");
+        self.postMessage({ id, ok: true, result: { ...JSON.parse(out), version } });
+      } finally {
+        safeUnlink(py, slidesPath);
+        safeUnlink(py, paperPath);
+      }
+      return;
+    }
+    if (type === "drill") {
+      const { paperFilename, paperBytes, slidesFilename, slidesBytes, minutes } = payload;
+      let paperPath = "";
+      let slidesPath = "";
+      try {
+        if (paperFilename && paperBytes) {
+          paperPath = await writeTemp(py, "drill_paper", paperFilename, paperBytes);
+        }
+        if (slidesFilename && slidesBytes) {
+          slidesPath = await writeTemp(py, "drill_slides", slidesFilename, slidesBytes);
+        }
+        const out = bridge.run_drill(paperPath, slidesPath, Number(minutes) || 20);
+        self.postMessage({ id, ok: true, result: { ...JSON.parse(out), version } });
+      } finally {
+        safeUnlink(py, paperPath);
+        safeUnlink(py, slidesPath);
       }
       return;
     }

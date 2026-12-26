@@ -21,6 +21,7 @@
     </div>
     <nav class="wrap tabs" role="tablist">
       <button class="tab active" data-page="check" role="tab" aria-selected="true">檢查</button>
+      <button class="tab" data-page="practice" role="tab" aria-selected="false">簡報與口試練習</button>
       <button class="tab" data-page="missed" role="tab" aria-selected="false">回報沒抓到的問題</button>
       <button class="tab" data-page="about" role="tab" aria-selected="false">隱私與安裝</button>
     </nav>
@@ -91,6 +92,116 @@
       </div>
     </section>
 
+    <!-- ② 簡報與口試練習 -->
+    <section id="page-practice" class="page">
+      <div class="card">
+        <h2>簡報配時與口試考點分析</h2>
+        <p class="muted small">可只放簡報、只沿用「檢查」分頁的報告，或兩者一起放（同時檢查是否直抄報告原文，並抽出 Q1–Q5 真實考點）。</p>
+
+        <label for="slidesPaste" class="label">簡報內容（選填）</label>
+        <textarea id="slidesPaste" rows="6" placeholder="可直接貼上 Markdown 簡報（以 --- 或 ## 分頁，可用 Notes: 附備忘稿），或選擇下方檔案。"></textarea>
+        <div class="row file-row">
+          <span class="muted">或選擇簡報檔：</span>
+          <input id="slidesFile" type="file" accept=".pptx,.pdf,.md,.txt">
+          <button id="clearSlidesFile" class="link-btn" type="button" hidden>改用貼上的簡報</button>
+        </div>
+        <p class="hint">支援程度：PowerPoint（.pptx，含備忘稿檢查）＞ Markdown／純文字 ＞ PDF 簡報（無備忘稿欄位，會自動略過 R5C）。</p>
+
+        <div class="options">
+          <div class="opt">
+            <span>預計報告時間（分鐘）</span>
+            <div class="min-row">
+              <input id="talkMinutes" type="number" min="1" max="120" value="20" inputmode="numeric">
+              <button class="min-preset" type="button" data-min="10">10 分</button>
+              <button class="min-preset" type="button" data-min="15">15 分</button>
+              <button class="min-preset active" type="button" data-min="20">20 分</button>
+              <button class="min-preset" type="button" data-min="30">30 分</button>
+            </div>
+          </div>
+          <div class="opt">
+            <span>對應書面報告（選填，用來比對直抄與抽 Q1–Q3 考點）</span>
+            <label class="inline-check">
+              <input id="reuseCheckPaper" type="checkbox" checked>
+              <span>沿用「檢查」分頁目前的報告</span>
+            </label>
+            <span id="reuseCheckPaperHint" class="hint">目前「檢查」分頁尚未載入報告，也可於下方另選檔案。</span>
+            <div class="row file-row">
+              <input id="practicePaperFile" type="file" accept=".docx,.md,.txt,.pdf">
+              <button id="clearPracticePaper" class="link-btn" type="button" hidden>清除另選的報告</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="row">
+          <button id="runPractice" class="primary" type="button">開始分析簡報與考點</button>
+          <button id="loadSamplePractice" type="button">載入範例簡報試跑</button>
+          <span id="practiceStatus" class="muted" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <div id="practiceResults" hidden>
+        <div class="summary card">
+          <div id="practiceSummary"></div>
+          <div class="subtabs">
+            <button class="psubtab active" type="button" data-psub="slides">簡報配時檢查</button>
+            <button class="psubtab" type="button" data-psub="drill">Q1–Q5 考點與口試 Prompt</button>
+          </div>
+        </div>
+
+        <div id="psub-slides" class="psubpage active">
+          <div id="slideMetrics" class="card"></div>
+          <div id="slideFindings"></div>
+          <div id="slideOutlineWrap" class="card" hidden>
+            <h3>各頁角色與字數一覽</h3>
+            <table class="plain">
+              <thead><tr><th>頁碼</th><th>分類</th><th>標題</th><th>字數</th></tr></thead>
+              <tbody id="slideOutlineBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="psub-drill" class="psubpage">
+          <p class="notice">以下 5 題由你的實際稿件抽出（不憑空編造字號），不含分數或排名。可先在每題底下寫下 60 秒答題骨架，或直接複製下方 Prompt 到慣用的 AI 聊天室演練一問一答。</p>
+          <div id="drillCards"></div>
+          <div id="drillEvidence" class="card" hidden></div>
+          <div class="card">
+            <h3>一鍵複製口試模擬 Prompt（免 API Key）</h3>
+            <p class="muted small">這段指令已帶入上方真實考點，並設定指導教授一次只問一題、追問一輪、給 3 行直白講評，5 題結束後產出上台急救卡。貼到 ChatGPT、Claude 或 Gemini 即可開始演練。</p>
+            <textarea id="drillPromptText" rows="9" readonly></textarea>
+            <div class="row">
+              <button id="copyDrillPrompt" class="primary" type="button">一鍵複製口試 Prompt</button>
+              <span id="copyDrillStatus" class="muted" aria-live="polite"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 上台分段計時器（免上傳即可直接使用） -->
+      <div id="stageTimerCard" class="card">
+        <div class="timer-head">
+          <div>
+            <h2>上台分段計時器</h2>
+            <p class="muted small">依預計分鐘數自動切分五段節奏（背景沿革控制在 25% 內，剩 3 分鐘自動提醒切結論）。</p>
+          </div>
+          <div id="timerStageLabel" class="pill ok">準備開始</div>
+        </div>
+        <div id="timerStages" class="timer-stages"></div>
+        <div class="timer-clock-wrap">
+          <div id="timerDisplay" class="timer-display">00:00</div>
+          <div class="timer-bar" aria-hidden="true"><div id="timerBarFill" class="timer-bar-fill"></div></div>
+        </div>
+        <p id="timerAlert" class="timer-alert" hidden role="alert"></p>
+        <div class="row">
+          <button id="timerToggle" class="primary" type="button">開始計時</button>
+          <button id="timerLap" type="button" disabled>標記換段</button>
+          <button id="timerReset" type="button">重設</button>
+          <label class="inline-check"><input id="timerCountdown" type="checkbox"> 改顯示倒數</label>
+          <label class="inline-check"><input id="timerBeep" type="checkbox" checked> 階段提醒音</label>
+        </div>
+        <ul id="timerLaps" class="timer-laps" hidden></ul>
+      </div>
+    </section>
+
     <!-- ⑤ 回報沒抓到的問題 -->
     <section id="page-missed" class="page">
       <div class="card">
@@ -155,8 +266,8 @@
           <div class="privacy-col local">
             <h4>全程留在你的瀏覽器（絕不上傳）</h4>
             <ul>
-              <li>貼上的報告文字、選擇的 Word／PDF／文字檔</li>
-              <li>問題清單與書目法源核對清單</li>
+              <li>貼上的報告與簡報文字、選擇的 Word／PowerPoint／PDF／文字檔</li>
+              <li>問題清單、書目法源核對清單、簡報配時結果、Q1–Q5 考點與本機口說草稿</li>
               <li>無需帳號登入，也不要求填寫任何 API Key</li>
               <li>不使用追蹤 Cookie，也不記錄 IP</li>
             </ul>
