@@ -93,8 +93,10 @@
     })
   );
   $("#repoLink").href = CFG.repoUrl || "#";
-  if ($("#webSourceLink") && CFG.repoUrl) {
-    $("#webSourceLink").href = `${CFG.repoUrl.replace(/\/$/, "")}/tree/main/web`;
+  if (CFG.repoUrl) {
+    const cleanRepo = CFG.repoUrl.replace(/\/$/, "");
+    if ($("#webSourceLink")) $("#webSourceLink").href = `${cleanRepo}/tree/main/web`;
+    if ($("#skillFileLink")) $("#skillFileLink").href = `${cleanRepo}/blob/main/SKILL.md`;
   }
   if (!ENDPOINT) {
     $("#feedbackNotice").textContent = "回饋功能尚未開放，目前只提供檢查。";
@@ -251,8 +253,97 @@
     const tpl = $("#tpl-finding");
     result.findings.forEach((f, i) => box.appendChild(buildFinding(tpl, f, i, opts)));
     renderCitations(result.citations);
+    if ($("#copyDeepAuditStatus")) $("#copyDeepAuditStatus").textContent = "";
     $$(".subtab")[0].click();
   }
+
+  function buildDeepAuditPrompt(run) {
+    const res = run.result || {};
+    const findings = res.findings || [];
+    const cit = res.citations || {};
+    const isSocial = run.opts.choice === "social";
+    const profileLabel = isSocial
+      ? "社會科學／實證研究"
+      : run.opts.choice === "law-irac"
+        ? "英美法／實務意見書（IRAC）"
+        : "台灣法學報告／判決評析";
+    const lines = [
+      `我剛用規則工具跑過這份「${profileLabel}」報告的表層檢查，接下來請你用${isSocial ? "社會科學指導教授" : "台灣法學指導教授"}的角度做「第二層文意與論證深度複查」。`,
+      "",
+      "【請嚴格遵守以下原則】",
+      "1. 只先列編號問題與修改建議清單，不要直接覆寫全文，也不要擅自改掉我的引用來源、條號、數據或原意。",
+      "2. 不要給分數、排名或猜測 AI 機率。",
+      "3. 重點檢查規則抓不到的四件事：",
+      ...(isSocial
+        ? [
+            "   (1) 文獻、法規或數據是否張冠李戴（引文雖存在，但研究結論、數據口徑或變項定義是否寫錯／寫反）。",
+            "   (2) 「假分析」偵測（雖寫了「本文認為」「討論」，但實質只是重複圖表數字或喊空泛政策口號）。",
+            "   (3) 研究論證有沒有漏步驟（研究問題、文獻缺口、研究方法與資料限制、實證推論與結論是否環環相扣）。",
+            "   (4) 替代解釋或反方觀點是否被稻草人化（有沒有過度簡化限制條件或漏掉重要干擾因素）。",
+          ]
+        : [
+            "   (1) 法條與判決是否張冠李戴（條號雖存在，但構成要件、法律效果或實務見解是否寫錯／寫反）。",
+            "   (2) 「假評析」偵測（雖寫了「本文認為」「評析」，但實質只是換句話重述判決或喊空泛口號）。",
+            "   (3) 法學論證有沒有漏步驟（例如公法保護範圍／法律保留／比例原則、民法請求權基礎與涵攝、刑法三階論，或判決評析未正面回應原判決推理）。",
+            "   (4) 反方立場是否被稻草人化（並列甲乙說或肯否兩說時，有沒有把不採的見解過度簡化）。",
+          ]),
+    ];
+    if (findings.length) {
+      lines.push("", `【本機規則已抓出的提醒（共 ${findings.length} 項，可順帶確認改法）】`);
+      findings.slice(0, 10).forEach((f) => lines.push(`- [${f.rule_id}] ${f.location}：${f.message}`));
+    }
+    const auths = (cit.authorities || []).slice(0, 8).map((x) => x.authority);
+    const stats = (cit.statutes || []).slice(0, 10).map((x) => x.statute);
+    if (auths.length || stats.length) {
+      lines.push("", "【報告引用的主要法源（請特別留意有無張冠李戴或過時見解）】");
+      if (stats.length) lines.push(`- 法條：${stats.join("、")}`);
+      if (auths.length) lines.push(`- 裁判／釋憲：${auths.join("、")}`);
+    }
+    lines.push("", "【以下是我的報告內容（請自己貼在下方，貼上前可先移除姓名與學號）】", "（請在此貼上報告全文或欲複查的章節）");
+    return lines.join("\n");
+  }
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {
+        // Fall through to execCommand fallback (e.g., restricted/non-focused contexts).
+      }
+    }
+    const tmp = document.createElement("textarea");
+    tmp.value = text;
+    tmp.setAttribute("readonly", "");
+    tmp.style.position = "fixed";
+    tmp.style.opacity = "0";
+    document.body.appendChild(tmp);
+    tmp.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (_) {
+      ok = false;
+    }
+    document.body.removeChild(tmp);
+    return ok;
+  }
+
+  $("#copyDeepAuditPrompt").addEventListener("click", async () => {
+    if (!lastRun) return;
+    const text = buildDeepAuditPrompt(lastRun);
+    const st = $("#copyDeepAuditStatus");
+    const ok = await copyTextToClipboard(text);
+    st.textContent = ok
+      ? "已複製！貼到 ChatGPT、Claude 或 Gemini 後補貼報告段落即可複查。"
+      : "無法自動複製，請改至「隱私與安裝」頁直接複製 SKILL.md。";
+  });
+
+  $("#gotoSkillInstall").addEventListener("click", () => {
+    $('.tab[data-page="about"]').click();
+    const target = $("#skillCompare");
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
 
   function buildFinding(tpl, f, index, opts) {
     const node = tpl.content.firstElementChild.cloneNode(true);
@@ -947,15 +1038,10 @@ Notes: 最後收束核心回答，若現場剩三分鐘會跳過次要案例直�
     const st = $("#copyDrillStatus");
     const text = ta.value.trim();
     if (!text) return;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        ta.select();
-        document.execCommand("copy");
-      }
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
       st.textContent = "已複製！直接貼到 ChatGPT、Claude 或 Gemini 就能開始口試演練。";
-    } catch (_) {
+    } else {
       ta.select();
       st.textContent = "已全選文字，請按 Ctrl+C／Cmd+C 複製。";
     }

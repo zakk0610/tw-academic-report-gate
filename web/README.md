@@ -10,8 +10,8 @@
 
 | 檔案 | 用途 |
 | :--- | :--- |
-| `index.html`／`style.css` | 頁面與樣式（檢查、書目與法源清單、簡報與口試練習、回報沒抓到的問題、隱私與安裝） |
-| `app.js` | 介面邏輯、範例試跑、查證連結產生、簡報配時與 Q1–Q5 口試 Prompt、上台分段計時器、個資遮蔽與送出回饋 |
+| `index.html`／`style.css` | 頁面與樣式（檢查、書目與法源清單、簡報與口試練習、回報沒抓到的問題、隱私與安裝含「網頁版 vs. Skill」對照） |
+| `app.js` | 介面邏輯、範例試跑、查證連結產生、一鍵複製「請 AI 深度複查」Prompt、簡報配時與 Q1–Q5 口試 Prompt、上台分段計時器、個資遮蔽與送出回饋 |
 | `worker.js` | 背景執行 Pyodide（module worker），處理 `check`、`slides`、`drill` 避免畫面卡住 |
 | `bridge.py` | Python 端橋接，呼叫 CLI 同一組函式（`paper`／`citations`／`slides`／`drill`）並回傳 JSON |
 | `config.js` | 回饋網址（`feedbackEndpoint`）與 Pyodide 位置（`pyodideBase`） |

@@ -78,6 +78,20 @@
         <div id="sub-findings" class="subpage active">
           <p id="feedbackNotice" class="notice">每條提醒都能按「有幫助」或「誤報」，幫忙提升檢查準確度；勾選「附上原句」才會把那段文字送出。</p>
           <div id="findings"></div>
+          <div id="skillUpsellCard" class="card upsell-card">
+            <h3>網頁版查不到的事，交給 AI 助理（Skill）接力</h3>
+            <p class="small">這個網頁版只在本機用規則比對、沒有接 AI，所以報告絕不上傳；但程式讀不懂法理對不對，下列問題還是要靠 AI 或人工複查：</p>
+            <ul class="small">
+              <li><b>法條或判決有沒有張冠李戴</b>（條號存在，但要件、結論或見解寫反）</li>
+              <li><b>「本文認為」後面是不是空話</b>（表面有分析關鍵字，實質只是重述判決）</li>
+              <li><b>法學論證有沒有漏步驟</b>（例如比例原則、構成要件涵攝、反方見解未正面回應）</li>
+            </ul>
+            <div class="row">
+              <button id="copyDeepAuditPrompt" class="primary" type="button">一鍵複製「請 AI 深度複查」Prompt</button>
+              <button id="gotoSkillInstall" type="button">看網頁版 vs. Skill 差別與安裝方式 →</button>
+              <span id="copyDeepAuditStatus" class="muted" aria-live="polite"></span>
+            </div>
+          </div>
         </div>
 
         <div id="sub-citations" class="subpage">
@@ -303,8 +317,46 @@
         </ul>
         <p>規則只是程式比對，一定會有誤判，也不會顯示分數、排名或 AI 機率；課程另有要求時，以課程為準。</p>
 
-        <h2>安裝到 AI 助理</h2>
-        <p>想讓 AI 用同一套規則幫你修訂段落或一問一答模擬口試，可以把 Skill 裝到 Claude、ChatGPT、Gemini 或 Antigravity，安裝步驟請看 <a id="repoLink" href="https://github.com/zakk0610/tw-academic-report-gate" target="_blank" rel="noopener noreferrer">GitHub 說明頁</a>。</p>
+        <h2 id="skillCompare">網頁版 vs. AI 助理安裝 Skill，差在哪？</h2>
+        <p>這個網頁版只靠你瀏覽器裡的規則程式比對，<b>沒有接任何 AI 模型</b>，所以報告完全不會上傳、也不必填 API Key；但它讀不懂法理對不對。想讓 AI 幫你做更深一層的文意複查、改寫段落或一問一答模擬口試，可以試試把同一套工具（Skill）裝到你的 AI 助理。</p>
+        <table class="plain">
+          <thead>
+            <tr>
+              <th>比較項目</th>
+              <th>這個網頁版（純程式比對）</th>
+              <th>AI 助理安裝 Skill（ChatGPT／Claude／Gemini）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>內容會不會上傳</td>
+              <td>全程留在本機瀏覽器，斷網也能跑</td>
+              <td>會送進你使用的 AI 平台（請依課程規定留意個資）</td>
+            </tr>
+            <tr>
+              <td>查得出哪些問題</td>
+              <td>結構硬傷、條號／釋字超出邊界、書目法源清單、簡報字數與直抄</td>
+              <td>以上全都有，還能讀懂文意：抓假評析空話、法條判決張冠李戴、法學論證漏步驟</td>
+            </tr>
+            <tr>
+              <td>改寫與模擬口試</td>
+              <td>給修改方向與 Q1–Q5 考點卡（可一鍵複製 Prompt 去問 AI）</td>
+              <td>先列修改清單等你確認再改段落；直接一問一答追問 5 題口試並產出上台急救卡</td>
+            </tr>
+            <tr>
+              <td>核對法條與判決</td>
+              <td>每筆附司法院／全國法規資料庫連結，自己點開核對</td>
+              <td>可選配免費台灣法律外掛（MCP），由 AI 直接查官方條文與裁判書再附網址給你確認</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>怎麼免費試試看 Skill？（不用懂程式）</h3>
+        <ol>
+          <li><b>最快試用（免費版 AI 聊天室也能用）</b>：打開 <a id="skillFileLink" href="https://github.com/zakk0610/tw-academic-report-gate/blob/main/SKILL.md" target="_blank" rel="noopener noreferrer">SKILL.md 原文</a>，複製貼到 ChatGPT、Claude 或 Gemini 對話開頭，再貼上你的報告。</li>
+          <li><b>完整版（自動跑同一套檢查程式）</b>：到 <a id="repoLink" href="https://github.com/zakk0610/tw-academic-report-gate" target="_blank" rel="noopener noreferrer">GitHub 說明頁</a>點右上角 <code>Code → Download ZIP</code>，把壓縮檔與報告一起傳給 AI；使用 Claude Code、Antigravity 或 Cursor 也可以直接貼網址安裝。</li>
+          <li><b>先用網頁版熱身</b>：在「檢查」或「簡報與口試練習」跑完後，按「一鍵複製 Prompt」貼給你的 AI，就能先體驗第二層文意複查與模擬口試。</li>
+        </ol>
         <p class="muted small">檢查程式版本：<span id="versionText">載入後顯示</span></p>
       </div>
     </section>
