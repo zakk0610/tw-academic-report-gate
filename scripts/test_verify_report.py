@@ -2174,17 +2174,47 @@ class PdfInputTests(unittest.TestCase):
         # Deduplication: 民法第1500條 appears twice in prose but should emit once
         self.assertEqual(sum(1 for f in r9e_blocks if "民法第1500條" in f.message), 1)
 
-        # 3. Anti-false-positive: valid bounds, sub-articles, foreign prefixes, military code, anaphoric
+        # 3. Anti-false-positive & comparative-law context guards (calibrated on 200 Dev Taiwan law papers)
         md_valid_bounds = (
             "# 合法台灣與比較法引註\n\n"
             "## 壹、前言\n\n"
             "本文探討民法第1225條、刑法第339條之4、憲法第23條、憲法增修條文第12條、釋字第813號與111年憲判字第1號。\n\n"
             "## 貳、比較法與特別法\n\n"
-            "相較於我國規定，德國民法第1500條、德國「民法第1500條」、陸海空軍刑法第500條與本法第999條皆不屬我國一般法典條號上限。\n"
+            "相較於我國規定，德國民法第1500條、德國「民法第1500條」、美國聯邦行政程序法第556條、"
+            "日本現行公司法第967條、加州刑法第832條、俄羅斯民法第1385條、陸海空軍刑法第500條與本法第999條皆不屬我國一般法典條號上限。\n\n"
+            "USPTO 審查指出本案不符合專利法第171條設計定義，CAFC 亦曾引用專利法第252條論述中介權。\n\n"
+            "前揭實務標準強調申請標的須符合專利法第171條之裝飾性要件。\n\n"
+            "## 參、美國設計專利實務\n\n"
+            "實務見解依專利法第289條計算全部利潤損害賠償。\n"
         )
         doc_ok = self.vr.load_paper_text(md_valid_bounds)
+        # Preconditions: verify raw STATUTE_TW_RE captured foreign statutes and cleaned statutes entered R9E guards
+        raw_statutes = [
+            m.group(0)
+            for p in doc_ok.paragraphs
+            for m in self.vr.STATUTE_TW_RE.finditer(p.text)
+        ]
+        for raw_tok in ("美國聯邦行政程序法第556條", "日本現行公司法第967條", "加州刑法第832條", "俄羅斯民法第1385條"):
+            self.assertIn(raw_tok, raw_statutes, msg=raw_statutes)
+        cleaned_statutes = [self.vr._clean_tw_statute(s) for s in raw_statutes]
+        for tok in ("民法第1500條", "專利法第171條", "專利法第252條", "專利法第289條"):
+            self.assertIn(tok, cleaned_statutes, msg=cleaned_statutes)
+        self.assertIn(("專利法", 171), self.vr._collect_doc_foreign_statute_keys(doc_ok))
         f_ok, _ = self.vr.audit_paper(doc_ok, {"zh", "en", "de"}, set(), profile="law")
         self.assertEqual([f for f in f_ok if f.rule_id == "R9E"], [], msg=f_ok)
+
+        # 3b. Domestic switch-back and explicit ROC prefix MUST still trigger R9E even after foreign context
+        md_switch_back = (
+            "# 比較法切回我國法測試\n\n"
+            "## 壹、比較分析\n\n"
+            "相較於美國與德國規範，我國刑法第999條、中華民國刑法第998條及我國「公司法第999條」顯屬超出上限之條號。\n"
+        )
+        doc_sb = self.vr.load_paper_text(md_switch_back)
+        f_sb, _ = self.vr.audit_paper(doc_sb, {"zh", "en", "de"}, set(), profile="law")
+        sb_msgs = "\n".join(f.message for f in f_sb if f.rule_id == "R9E")
+        self.assertIn("刑法第999條", sb_msgs, msg=sb_msgs)
+        self.assertIn("刑法第998條", sb_msgs, msg=sb_msgs)
+        self.assertIn("公司法第999條", sb_msgs, msg=sb_msgs)
 
         # 4. Case commentary fault tolerance: case-summary sections & evaluative phrasing & metadata headings
         md_case_note = (

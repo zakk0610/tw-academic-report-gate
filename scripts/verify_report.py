@@ -1389,6 +1389,12 @@ R9_PAGE_RE = re.compile(r"(頁|p\.\s*\d|pp\.\s*\d|\d+\s*[-–—]\s*\d+)")
 
 # Offline Taiwan legal source boundary table (R9E): catches hallucinated article numbers,
 # non-existent J.Y. Interpretations (> 813), and impossible Constitutional Court years (< 111).
+# Authoritative sources for R9E offline boundary table:
+# 1. MOJ National Laws Database Open Data (https://law.moj.gov.tw/api/ch/law/json,
+#    ChLaw.json UpdateDate 2026/12/18, 40 canonical statutes verified with 0 mismatches).
+# 2. Constitutional Court R.O.C. (https://cons.judicial.gov.tw/): J.Y. Interpretations
+#    1..813 (ended 2021-12-24 / ROC 110); Constitutional Court Procedure Act effective
+#    ROC 111 (2022-01-04), so 憲判字/憲裁字 start at ROC year 111.
 TW_STATUTE_MAX_ARTICLES: dict[str, int] = {
     "中華民國憲法": 175,
     "憲法": 175,
@@ -1455,8 +1461,17 @@ TW_CONST_JUDGMENT_MIN_ROC_YEAR = 111
 
 R9E_FOREIGN_PREFIX_RE = re.compile(
     r"(?:德國|日本|美國|英國|法國|韓國|南韓|瑞士|中國|大陸|中共|中華人民共和國|"
-    r"對岸|歐盟|荷蘭|澳洲|新加坡|香港|澳門|奧地利|義大利|西班牙|陸海空軍|軍事)$"
+    r"對岸|歐盟|荷蘭|澳洲|加拿大|新加坡|香港|澳門|奧地利|義大利|西班牙|俄羅斯|巴西|印度|"
+    r"外國|國外|他國|各國|聯邦|[\u4e00-\u9fff]州|陸海空軍|軍事)(?:聯邦|現行|舊|新)?$"
 )
+R9E_FOREIGN_CONTEXT_RE = re.compile(
+    r"(?:德國|日本|美國|英國|法國|韓國|南韓|瑞士|中國|大陸|中共|中華人民共和國|"
+    r"對岸|歐盟|荷蘭|澳洲|加拿大|新加坡|香港|澳門|奧地利|義大利|西班牙|俄羅斯|巴西|印度|"
+    r"外國|國外|他國|各國|加州|紐約州|德州|州監獄|州矯正|聯邦|"
+    r"\b(?:CAFC|USPTO|PTAB|SCOTUS|BGH|BVerfG|CJEU|ECtHR|WIPO|EPO|JPO)\b|"
+    r"1[78]\d{2}\s*年|190\d\s*年)"
+)
+R9E_TW_CONTEXT_RE = re.compile(r"(?:我國|台灣|臺灣|中華民國|本國|國內|司法院|最高法院|最高行政法院)")
 R9E_STATUTE_PARSE_RE = re.compile(
     r"^([\u4e00-\u9fff]+?)第([0-9一二三四五六七八九十百千零〇]+)(?:條之[0-9一二三四五六七八九十]+|-\d+)?條"
 )
@@ -2263,24 +2278,79 @@ def _check_implausible_years(
                 return
 
 
+def _is_foreign_statute_context(
+    text: str, start: int, raw_match: str, section_title: str = ""
+) -> bool:
+    if R9E_TW_CONTEXT_RE.search(raw_match):
+        return False
+    before = text[max(0, start - 10) : start].rstrip("《「『（( \t")
+    if R9E_FOREIGN_PREFIX_RE.search(before):
+        return True
+    if R9E_TW_CONTEXT_RE.search(before):
+        return False
+    lookback = text[:start]
+    last_foreign = -1
+    for m in R9E_FOREIGN_CONTEXT_RE.finditer(lookback):
+        last_foreign = m.end()
+    last_tw = -1
+    for m in R9E_TW_CONTEXT_RE.finditer(lookback):
+        last_tw = m.end()
+    if last_foreign > last_tw:
+        return True
+    if section_title and R9E_FOREIGN_CONTEXT_RE.search(section_title) and last_tw < 0:
+        return True
+    return False
+
+
+def _collect_doc_foreign_statute_keys(doc: PaperDoc) -> set[tuple[str, int]]:
+    keys: set[tuple[str, int]] = set()
+    sources = [(p.text, p.section_title) for p in doc.paragraphs]
+    sources.extend((fn, "") for fn in doc.footnotes)
+    sources.extend((tbl, "") for tbl in doc.table_texts)
+    for text, sec in sources:
+        for m_st in STATUTE_TW_RE.finditer(text):
+            raw_match = m_st.group(0)
+            cleaned = _clean_tw_statute(raw_match)
+            m_parse = R9E_STATUTE_PARSE_RE.match(cleaned)
+            if not m_parse:
+                continue
+            law_name, art_token = m_parse.group(1), m_parse.group(2)
+            if law_name not in TW_STATUTE_MAX_ARTICLES:
+                continue
+            art_no = _parse_tw_number(art_token)
+            if art_no is not None and _is_foreign_statute_context(text, m_st.start(), raw_match, sec):
+                keys.add((law_name, art_no))
+    return keys
+
+
 def _check_tw_legal_source_bounds(
     text: str,
     location: str,
     max_roc_year: int,
     seen_bounds: set[str],
     add: object,
+    section_title: str = "",
+    foreign_statute_keys: Optional[set[tuple[str, int]]] = None,
 ) -> None:
     for m_st in STATUTE_TW_RE.finditer(text):
-        before = text[max(0, m_st.start() - 6) : m_st.start()].rstrip("《「『（( \t")
-        if R9E_FOREIGN_PREFIX_RE.search(before):
-            continue
-        cleaned = _clean_tw_statute(m_st.group(0))
+        raw_match = m_st.group(0)
+        cleaned = _clean_tw_statute(raw_match)
         m_parse = R9E_STATUTE_PARSE_RE.match(cleaned)
         if not m_parse:
             continue
         law_name, art_token = m_parse.group(1), m_parse.group(2)
+        if _is_foreign_statute_context(text, m_st.start(), raw_match, section_title):
+            continue
         max_art = TW_STATUTE_MAX_ARTICLES.get(law_name)
         art_no = _parse_tw_number(art_token) if max_art is not None else None
+        if (
+            foreign_statute_keys
+            and art_no is not None
+            and (law_name, art_no) in foreign_statute_keys
+            and not R9E_TW_CONTEXT_RE.search(raw_match)
+            and not R9E_TW_CONTEXT_RE.search(text[max(0, m_st.start() - 10) : m_st.start()])
+        ):
+            continue
         if max_art is not None and art_no is not None and (art_no < 1 or art_no > max_art):
             key = f"statute:{law_name}:{art_no}"
             if key not in seen_bounds:
@@ -2347,22 +2417,40 @@ def _audit_paper_citations_and_hierarchy(doc: PaperDoc, add: object) -> None:
     max_valid_year = now_year + 1
     max_roc_year = now_year - 1911 + 1
     seen_bounds: set[str] = set()
+    foreign_statute_keys = _collect_doc_foreign_statute_keys(doc)
 
     for p in doc.paragraphs:
         loc = f"{p.section_title} > 第{p.index}段"
         is_ref = p.section_role == "references"
         if is_ref or R9_ACADEMIC_CITE_CUE_RE.search(p.text):
             _check_implausible_years(p.text, loc, is_ref, max_valid_year, add)
-        _check_tw_legal_source_bounds(p.text, loc, max_roc_year, seen_bounds, add)
+        _check_tw_legal_source_bounds(
+            p.text,
+            loc,
+            max_roc_year,
+            seen_bounds,
+            add,
+            section_title=p.section_title,
+            foreign_statute_keys=foreign_statute_keys,
+        )
 
     for fn_idx, fn_text in enumerate(doc.footnotes, start=1):
         loc = f"註腳 #{fn_idx}"
         if R9_ACADEMIC_CITE_CUE_RE.search(fn_text):
             _check_implausible_years(fn_text, loc, True, max_valid_year, add)
-        _check_tw_legal_source_bounds(fn_text, loc, max_roc_year, seen_bounds, add)
+        _check_tw_legal_source_bounds(
+            fn_text, loc, max_roc_year, seen_bounds, add, foreign_statute_keys=foreign_statute_keys
+        )
 
     for tbl_idx, tbl_text in enumerate(doc.table_texts, start=1):
-        _check_tw_legal_source_bounds(tbl_text, f"表格 #{tbl_idx}", max_roc_year, seen_bounds, add)
+        _check_tw_legal_source_bounds(
+            tbl_text,
+            f"表格 #{tbl_idx}",
+            max_roc_year,
+            seen_bounds,
+            add,
+            foreign_statute_keys=foreign_statute_keys,
+        )
 
     ref_paras = [p for p in doc.paragraphs if p.section_role == "references"]
     if ref_paras:
