@@ -1215,6 +1215,11 @@ R4_FOOTNOTE_PARA_RE = re.compile(
 R4_SAME_CASE_PROC_RE = re.compile(
     r"(一審|二審|三審|原審|前審|更[一二三四五]?審|歷審|發回更審|確定終局(?:判決|裁判)|原因案件|併案審理|合併審理|聲請人)"
 )
+CASE_SUMMARY_SECTION_RE = re.compile(
+    r"(案例事實|事實概要|本案事實|案件事實|案情(?:簡介|概要|事實|經過)|"
+    r"判決(?:摘要|要旨|經過|內容)|裁判(?:摘要|要旨|經過)|"
+    r"本案(?:經過|背景|摘要)|訴訟經過|歷審(?:見解|裁判|經過))"
+)
 R4_ANALYSIS_RE = re.compile(
     r"(本文(?:認為|以為|主張|肯認|贊同|反對|質疑|採|擬採|評析|觀察|認為應|認為此)|"
     r"本研究(?:認為|以為|主張|評析|發現|證實)|"
@@ -1224,6 +1229,8 @@ R4_ANALYSIS_RE = re.compile(
     r"違反.{1,12}原則|欠缺(?:說理|明確標準|正當性)|"
     r"細繹(?:該|本|上開)?(?:判決|理由|見解)|深入檢視|反面推論|"
     r"若採此(?:說|見解)|恐(?:將)?導致|將衍生|相較於(?:此|前說|實務)|評析|"
+    r"(?:本|該|原審|最高法院)?判決(?:並未|未就|可資贊同|值得肯定|容有疑義|尚難贊同|難謂妥適|尚屬妥適|洵屬)|"
+    r"可資贊同|殊值贊同|尚難贊同|值得肯定|誠值肯定|應予肯定|容有疑義|難謂妥適|殊值商榷|誠非無疑|"
     r"建議(?:主管機關|修法|政府|採行|增訂|修正)|爰建議|宜(?:修法|檢討|明定|評估)|癥結在於|核心問題在於|顯見|不難發現)"
 )
 R4_SOCIAL_ANALYSIS_RE = re.compile(
@@ -1348,7 +1355,8 @@ R8_FIRSTLY_RE = re.compile(r"首先")
 R8_HEADING_COLON_RE = re.compile(r"(：|(?<!\d)(?<!https)(?<!http):(?!\d)(?!//))")
 R8_CASE_COLON_EXEMPT_RE = re.compile(
     r"(?:^(?:[壹貳參肆伍陸柒捌玖拾一二三四五六七八九十]+[、．.\s]+|（[一二三四五六七八九十\d]+）\s*|\d+[.、．]\s*)?"
-    r"(?:案例|實例|個案|附論|補論|評釋對象|題目|主旨|案由|日期|作者|撰稿人|組室|編號|類別|(?:[中英]文)?摘要|關鍵[詞字])[一二三四五六七八九十\d]*\s*[：:]|"
+    r"(?:案例|實例|個案|附論|補論|評釋對象|評析對象|裁判字號|判決字號|案件事實|本案爭點|相關法條|"
+    r"題目|主旨|案由|日期|作者|撰稿人|組室|編號|類別|(?:[中英]文)?摘要|關鍵[詞字])[一二三四五六七八九十\d]*\s*[：:]|"
     r"^(?:附[圖表]\s*[一二三四五六七八九十百千\d]*|[圖表]\s*[一二三四五六七八九十百千\d]+)(?:[-–—.．][一二三四五六七八九十\d]+)?\s*[：:]|"
     r"^第\s*[0-9一二三四五六七八九十百千]+(?:條之\s*[0-9一二三四五六七八九十]+|-\d+)?\s*條\s*[：:]|"
     r"[：:]\s*$)"
@@ -1379,6 +1387,117 @@ R9_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s<>（）「」『』【】｜，。�
 R9_ACCESS_DATE_RE = re.compile(r"(瀏覽|檢索|最後瀏覽|查詢日期|accessed|visited)", re.IGNORECASE)
 R9_PAGE_RE = re.compile(r"(頁|p\.\s*\d|pp\.\s*\d|\d+\s*[-–—]\s*\d+)")
 
+# Offline Taiwan legal source boundary table (R9E): catches hallucinated article numbers,
+# non-existent J.Y. Interpretations (> 813), and impossible Constitutional Court years (< 111).
+TW_STATUTE_MAX_ARTICLES: dict[str, int] = {
+    "中華民國憲法": 175,
+    "憲法": 175,
+    "中華民國憲法增修條文": 12,
+    "憲法增修條文": 12,
+    "憲法訴訟法": 95,
+    "憲訴法": 95,
+    "行政程序法": 175,
+    "行程法": 175,
+    "行政訴訟法": 308,
+    "行訴法": 308,
+    "行政罰法": 46,
+    "行政執行法": 44,
+    "訴願法": 101,
+    "國家賠償法": 17,
+    "國賠法": 17,
+    "地方制度法": 88,
+    "地制法": 88,
+    "政府資訊公開法": 24,
+    "中央法規標準法": 26,
+    "中標法": 26,
+    "社會秩序維護法": 94,
+    "社維法": 94,
+    "法院組織法": 115,
+    "律師法": 146,
+    "民法": 1225,
+    "中華民國民法": 1225,
+    "民事訴訟法": 640,
+    "民訴法": 640,
+    "家事事件法": 200,
+    "強制執行法": 142,
+    "強執法": 142,
+    "涉外民事法律適用法": 63,
+    "公司法": 449,
+    "證券交易法": 183,
+    "證交法": 183,
+    "銀行法": 140,
+    "票據法": 146,
+    "保險法": 178,
+    "海商法": 153,
+    "消費者保護法": 64,
+    "消保法": 64,
+    "公平交易法": 50,
+    "公平法": 50,
+    "土地法": 247,
+    "刑法": 363,
+    "中華民國刑法": 363,
+    "刑事訴訟法": 512,
+    "刑訴法": 512,
+    "國民法官法": 113,
+    "洗錢防制法": 31,
+    "詐欺犯罪危害防制條例": 58,
+    "著作權法": 117,
+    "專利法": 159,
+    "商標法": 111,
+    "勞動基準法": 86,
+    "勞基法": 86,
+    "性別平等工作法": 40,
+    "個人資料保護法": 56,
+    "個資法": 56,
+}
+TW_JY_INTERP_MAX = 813
+TW_CONST_JUDGMENT_MIN_ROC_YEAR = 111
+
+R9E_FOREIGN_PREFIX_RE = re.compile(
+    r"(?:德國|日本|美國|英國|法國|韓國|南韓|瑞士|中國|大陸|中共|中華人民共和國|"
+    r"對岸|歐盟|荷蘭|澳洲|新加坡|香港|澳門|奧地利|義大利|西班牙|陸海空軍|軍事)$"
+)
+R9E_STATUTE_PARSE_RE = re.compile(
+    r"^([\u4e00-\u9fff]+?)第([0-9一二三四五六七八九十百千零〇]+)(?:條之[0-9一二三四五六七八九十]+|-\d+)?條"
+)
+R9E_JY_INTERP_RE = re.compile(
+    r"(?:司法院|大法官)?釋字第\s*([0-9一二三四五六七八九十百千零〇]+)\s*號"
+)
+R9E_CONST_JUDGMENT_RE = re.compile(r"(\d{2,4})\s*年度?\s*憲([判裁])字第\s*(\d+)\s*號")
+
+_TW_CN_DIGITS: dict[str, int] = {
+    "零": 0,
+    "〇": 0,
+    "一": 1,
+    "二": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+_TW_CN_UNITS: dict[str, int] = {"十": 10, "百": 100, "千": 1000}
+
+
+def _parse_tw_number(token: str) -> int | None:
+    if token.isdigit():
+        return int(token)
+    total = 0
+    num = 0
+    for ch in token:
+        if ch in _TW_CN_DIGITS:
+            num = _TW_CN_DIGITS[ch]
+        elif ch in _TW_CN_UNITS:
+            unit = _TW_CN_UNITS[ch]
+            total += (num if num else 1) * unit
+            num = 0
+        else:
+            return None
+    return total + num
+
+
 STATUTE_KNOWN_CODES_RE = re.compile(
     r"(?:憲法增修條文|憲法|民法|刑法|行政程序法|行政訴訟法|行政罰法|民事訴訟法|刑事訴訟法|"
     r"勞動基準法|公司法|證券交易法|銀行法|著作權法|專利法|商標法|個人資料保護法|消費者保護法|"
@@ -1391,7 +1510,7 @@ STATUTE_KNOWN_CODES_RE = re.compile(
     r"(?:第[0-9一二三四五六七八九十]+款)?"
 )
 STATUTE_TW_RE = re.compile(
-    r"[\u4e00-\u9fff]{1,18}(?:法|條例|通則|規則|辦法|細則|準則|規程)\s*"
+    r"[\u4e00-\u9fff]{1,18}(?:法|條例|通則|規則|辦法|細則|準則|規程|增修條文)\s*"
     r"第\s*[0-9一二三四五六七八九十百千]+(?:條之\s*[0-9一二三四五六七八九十]+|-\d+)?\s*條"
     r"(?:\s*第\s*[0-9一二三四五六七八九十]+\s*項)?"
     r"(?:\s*第\s*[0-9一二三四五六七八九十]+\s*款)?"
@@ -1399,12 +1518,14 @@ STATUTE_TW_RE = re.compile(
 STATUTE_CLAUSE_SPLIT_RE = re.compile(
     r"(?:依據|依照|構成|增訂|修正|刪除|檢討|落實|違反|適用|參照|參見|準用|規定|涉及|討論|引用|根據|本於|"
     r"檢視|審查|解釋|認為|指出|細繹|回歸|回到|現行|我國|台灣|臺灣|建議|評估|擴大|空間|機制|程度|參與度|時俱進|請求|"
-    r"另|屬|且|除|僅|須|應|得|依|按|由|從|以|為|並|亦|對|在|就|於|的|了|著|是|係|乃|將|把|使|令|讓|向|若|如|惟|但|而|故|因|則|即|仍|均|皆|已|未|不|無|非|擬|欲|可|能|會|要)"
+    r"另|屬|且|除|僅|須|應|得|依|按|由|從|以|為|並|亦|對|在|就|於|的|了|著|是|係|乃|將|把|使|令|讓|向|若|如|惟|但|而|故|因|則|即|仍|均|皆|已|未|不|無|非|擬|欲|可|能|會|要|與|及|或)"
 )
 STATUTE_ANAPHORIC_RE = re.compile(
     r"(?:^(?:本|該|同|前|上開|系爭|相關|此|其|新|舊)?|(?:本|該|同|前|上開|系爭))(?:法|條例|通則|規則|辦法|細則|準則|規程)第"
 )
-STATUTE_NAME_SUFFIX_RE = re.compile(r"^[\u4e00-\u9fff]{2,16}(?:法|條例|通則|規則|辦法|細則|準則|規程)第")
+STATUTE_NAME_SUFFIX_RE = re.compile(
+    r"^[\u4e00-\u9fff]{2,16}(?:法|條例|通則|規則|辦法|細則|準則|規程|增修條文)第"
+)
 STATUTE_FOREIGN_RE = re.compile(
     r"(?:\b(?:BGB|StGB|GG|KWG|ZGB|OR|U\.S\.C\.)\s*§+\s*\d+[a-z]?|"
     r"\b(?:Employment Rights Act|GDPR|AI Act|PSD2)(?:\s*\d{4})?(?:,\s*(?:s\.|art\.|Art\.)\s*\d+(?:\(\d+\))?)?)"
@@ -1415,6 +1536,9 @@ def _clean_tw_statute(raw: str) -> str:
     compact = re.sub(r"\s+", "", raw)
     m_known = STATUTE_KNOWN_CODES_RE.search(compact)
     if m_known:
+        prefix = compact[: m_known.start()]
+        if R9E_FOREIGN_PREFIX_RE.search(prefix):
+            return ""
         return m_known.group(0)
     if STATUTE_ANAPHORIC_RE.search(compact):
         return ""
@@ -1501,8 +1625,10 @@ def _audit_paper_paragraphs(
             continue
         loc = f"{p.section_title} > 第{p.index}段"
         sentences = split_sentences(p.text)
+        is_case_summary = bool(CASE_SUMMARY_SECTION_RE.search(p.section_title))
 
-        # R1: Conclusion-first sentence opener (strict in law; relaxed for topic sentences in social)
+        # R1: Conclusion-first sentence opener (strict in law; relaxed for topic sentences in social
+        # and case-fact/holding summary sections in case commentaries)
         if p.section_role == "body" and not p.is_bullet and len(sentences) >= 2 and p.char_count >= 25:
             first_sent = sentences[0]
             rest_text = "".join(sentences[1:])
@@ -1510,7 +1636,7 @@ def _audit_paper_paragraphs(
             if first_len <= 32 and R1_VERDICT_RE.search(first_sent) and not R1_ISSUE_FRAME_RE.search(first_sent):
                 has_reasoning = bool(R1_REASONING_RE.search(rest_text))
                 if profile == "law":
-                    if not has_reasoning:
+                    if not has_reasoning and not is_case_summary:
                         add(
                             Finding(
                                 rule_id="R1A",
@@ -1527,9 +1653,9 @@ def _audit_paper_paragraphs(
                                 rule_id="R1A",
                                 severity="WARN",
                                 location=loc,
-                                message="段首偏結論先行（後文雖已補上推論依據，仍建議確認是否符合法學歸納敘事習慣）",
+                                message="段首偏結論先行（後文已補推論或屬案例事實／裁判要旨節，請確認是否符合法學歸納敘事習慣）",
                                 excerpt=trim_excerpt(first_sent),
-                                fix="若屬法學論述文體，建議先鋪陳爭點與規範依據再收束判斷；若刻意強調主題句可略過。",
+                                fix="若屬法學論述正文，建議先鋪陳爭點與規範依據再收束判斷；若屬摘要判決要旨或刻意強調主題句可略過。",
                             )
                         )
                 elif not has_reasoning:
@@ -1545,6 +1671,7 @@ def _audit_paper_paragraphs(
                     )
             elif (
                 profile == "law"
+                and not is_case_summary
                 and len(sentences) >= 3
                 and 5 <= first_len <= 18
                 and first_sent.endswith("。")
@@ -1649,15 +1776,15 @@ def _audit_paper_paragraphs(
             n_auth = len(unique_auths)
             is_same_case_proc = bool(R4_SAME_CASE_PROC_RE.search(p.text))
             is_footnote_para = bool(R4_FOOTNOTE_PARA_RE.search(p.text))
-            if n_auth >= 3 and is_same_case_proc:
+            if n_auth >= 3 and (is_same_case_proc or is_case_summary):
                 add(
                     Finding(
                         rule_id="R4A",
                         severity="WARN",
                         location=loc,
-                        message=f"單段提及 {n_auth} 項案號（含歷審／併案程序語境），請確認係交代同案訴訟經過而非並列不同實務見解",
+                        message=f"單段提及 {n_auth} 項案號（含歷審程序或案例事實／裁判要旨節），請確認係交代同案經過而非並列不同實務見解",
                         excerpt=trim_excerpt(p.text),
-                        fix="若屬同案一、二、三審沿革或併案受理交代可略過；若為比較不同案例，建議精選核心判決深入評析。",
+                        fix="若屬同案一、二、三審沿革或判決評析之案情摘要可略過；若為比較不同案例，建議精選核心判決深入評析。",
                     )
                 )
             elif n_auth >= 3 and is_footnote_para:
@@ -2136,21 +2263,106 @@ def _check_implausible_years(
                 return
 
 
+def _check_tw_legal_source_bounds(
+    text: str,
+    location: str,
+    max_roc_year: int,
+    seen_bounds: set[str],
+    add: object,
+) -> None:
+    for m_st in STATUTE_TW_RE.finditer(text):
+        before = text[max(0, m_st.start() - 6) : m_st.start()].rstrip("《「『（( \t")
+        if R9E_FOREIGN_PREFIX_RE.search(before):
+            continue
+        cleaned = _clean_tw_statute(m_st.group(0))
+        m_parse = R9E_STATUTE_PARSE_RE.match(cleaned)
+        if not m_parse:
+            continue
+        law_name, art_token = m_parse.group(1), m_parse.group(2)
+        max_art = TW_STATUTE_MAX_ARTICLES.get(law_name)
+        art_no = _parse_tw_number(art_token) if max_art is not None else None
+        if max_art is not None and art_no is not None and (art_no < 1 or art_no > max_art):
+            key = f"statute:{law_name}:{art_no}"
+            if key not in seen_bounds:
+                seen_bounds.add(key)
+                add(
+                    Finding(
+                        rule_id="R9E",
+                        severity="BLOCK",
+                        location=location,
+                        message=(
+                            f"台灣法源條號超出邊界：「{cleaned}」（{law_name} 現行最高條號為第 {max_art} 條），"
+                            "高度疑似條號誤植或 AI 虛構"
+                        ),
+                        excerpt=trim_excerpt(text),
+                        fix=f"請至全國法規資料庫核對「{law_name}」正確條號與現行條文內容。",
+                    )
+                )
+
+    for m_jy in R9E_JY_INTERP_RE.finditer(text):
+        jy_no = _parse_tw_number(m_jy.group(1))
+        if jy_no is not None and (jy_no < 1 or jy_no > TW_JY_INTERP_MAX):
+            key = f"jy:{jy_no}"
+            if key not in seen_bounds:
+                seen_bounds.add(key)
+                add(
+                    Finding(
+                        rule_id="R9E",
+                        severity="BLOCK",
+                        location=location,
+                        message=(
+                            f"司法院大法官解釋僅至釋字第 {TW_JY_INTERP_MAX} 號（民國 110 年底止），"
+                            f"出現「{m_jy.group(0)}」顯屬不存在之字號"
+                        ),
+                        excerpt=trim_excerpt(text),
+                        fix="請至憲法法庭網站核對正確釋字編號；111 年起改制憲法法庭，字號為「111年憲判字第○號」。",
+                    )
+                )
+
+    for m_cc in R9E_CONST_JUDGMENT_RE.finditer(text):
+        roc_yr = int(m_cc.group(1))
+        kind = m_cc.group(2)
+        case_no = int(m_cc.group(3))
+        if roc_yr < TW_CONST_JUDGMENT_MIN_ROC_YEAR or roc_yr > max_roc_year or case_no < 1:
+            key = f"cc:{roc_yr}:{kind}:{case_no}"
+            if key not in seen_bounds:
+                seen_bounds.add(key)
+                add(
+                    Finding(
+                        rule_id="R9E",
+                        severity="BLOCK",
+                        location=location,
+                        message=(
+                            f"憲法法庭裁判年度或案號異常：「{m_cc.group(0)}」"
+                            f"（憲法訴訟法自民國 {TW_CONST_JUDGMENT_MIN_ROC_YEAR} 年起施行，採民國紀年且案號須 ≥ 1）"
+                        ),
+                        excerpt=trim_excerpt(text),
+                        fix="請至憲法法庭網站核對正確字號；民國 110 年以前之大法官解釋應標註為「釋字第○號」。",
+                    )
+                )
+
+
 def _audit_paper_citations_and_hierarchy(doc: PaperDoc, add: object) -> None:
-    max_valid_year = datetime.now().year + 1
+    now_year = datetime.now().year
+    max_valid_year = now_year + 1
+    max_roc_year = now_year - 1911 + 1
+    seen_bounds: set[str] = set()
 
     for p in doc.paragraphs:
+        loc = f"{p.section_title} > 第{p.index}段"
         is_ref = p.section_role == "references"
         if is_ref or R9_ACADEMIC_CITE_CUE_RE.search(p.text):
-            _check_implausible_years(
-                p.text, f"{p.section_title} > 第{p.index}段", is_ref, max_valid_year, add
-            )
+            _check_implausible_years(p.text, loc, is_ref, max_valid_year, add)
+        _check_tw_legal_source_bounds(p.text, loc, max_roc_year, seen_bounds, add)
 
     for fn_idx, fn_text in enumerate(doc.footnotes, start=1):
+        loc = f"註腳 #{fn_idx}"
         if R9_ACADEMIC_CITE_CUE_RE.search(fn_text):
-            _check_implausible_years(
-                fn_text, f"註腳 #{fn_idx}", True, max_valid_year, add
-            )
+            _check_implausible_years(fn_text, loc, True, max_valid_year, add)
+        _check_tw_legal_source_bounds(fn_text, loc, max_roc_year, seen_bounds, add)
+
+    for tbl_idx, tbl_text in enumerate(doc.table_texts, start=1):
+        _check_tw_legal_source_bounds(tbl_text, f"表格 #{tbl_idx}", max_roc_year, seen_bounds, add)
 
     ref_paras = [p for p in doc.paragraphs if p.section_role == "references"]
     if ref_paras:

@@ -60,6 +60,7 @@
 
         <div class="row">
           <button id="run" class="primary">開始檢查</button>
+          <button id="loadSample" type="button">載入範例報告試跑</button>
           <span id="status" class="muted" aria-live="polite"></span>
         </div>
       </div>
@@ -80,7 +81,7 @@
 
         <div id="sub-citations" class="subpage">
           <div class="card">
-            <p class="muted">這裡整理出報告裡的判決、法條、文獻與網址，但<b>不會確認真偽</b>，請逐筆回原資料庫（司法院裁判書系統、全國法規資料庫、華藝、月旦等）核對。</p>
+            <p class="muted">這裡整理出報告裡的判決、法條、文獻與網址，但<b>不會確認真偽</b>。可點每筆下方的查證連結，直接開司法院裁判書系統、全國法規資料庫、憲法法庭或 Google Scholar 核對。</p>
             <div class="row">
               <button id="exportCitations">下載核對清單（.md）</button>
             </div>
@@ -111,7 +112,7 @@
               <option value="R6">結論才寫研究限制</option>
               <option value="R7">外國法翻譯或比較法來源不清</option>
               <option value="R8">大陸用語、術語誤用或 AI 套語</option>
-              <option value="R9">書目年份、頁碼或網址有問題</option>
+              <option value="R9">書目年份、法條編號、頁碼或網址有問題</option>
               <option value="OTHER">其他</option>
             </select>
           </label>
@@ -133,7 +134,7 @@
         </div>
         <div id="missedPreviewBox" class="preview" hidden>
           <div class="label">將送出的內容（可修改）</div>
-          <p class="hint">信箱、電話會自動換成〔信箱〕〔電話〕。</p>
+          <p class="hint">信箱、電話、身分證字號與學號會自動換成遮蔽標記。</p>
           <textarea id="missedFinal" rows="8" maxlength="1500"></textarea>
           <div class="row">
             <button id="missedSend" class="primary">送出</button>
@@ -147,36 +148,52 @@
     <section id="page-about" class="page">
       <div class="card prose">
         <h2>內容會上傳嗎？</h2>
-        <p><b>不會。</b>檢查在你的瀏覽器裡完成，你貼的內容和檔案都不會上傳。載入完成後，沒有網路也能用。</p>
+        <p><b>不會。</b>檢查程式透過 Pyodide 在你的瀏覽器內執行，你貼上的文字和選擇的檔案都不會離開你的電腦，也不需要登入帳號或填寫 API Key。檢查程式載入完成後，斷開網路照樣能用。</p>
 
-        <h3>哪些資料會送出</h3>
-        <table class="plain">
-          <thead><tr><th>情況</th><th>送出的內容</th></tr></thead>
-          <tbody>
-            <tr><td>檢查</td><td>無</td></tr>
-            <tr><td>按下回饋</td><td>你選的回饋（附規則編號與位置）</td></tr>
-            <tr><td>勾選「附上原句」並送出</td><td>原句、補充說明</td></tr>
-            <tr><td>在「回報沒抓到的問題」送出</td><td>段落內容、問題分類、補充說明</td></tr>
-          </tbody>
-        </table>
-        <p>網站本身不使用追蹤 Cookie，也不記錄 IP。</p>
+        <h3>資料去向兩欄對照</h3>
+        <div class="privacy-grid">
+          <div class="privacy-col local">
+            <h4>全程留在你的瀏覽器（絕不上傳）</h4>
+            <ul>
+              <li>貼上的報告文字、選擇的 Word／PDF／文字檔</li>
+              <li>問題清單與書目法源核對清單</li>
+              <li>無需帳號登入，也不要求填寫任何 API Key</li>
+              <li>不使用追蹤 Cookie，也不記錄 IP</li>
+            </ul>
+          </div>
+          <div class="privacy-col sent">
+            <h4>只有你主動點擊才會送出</h4>
+            <ul>
+              <li>按下「有幫助／可接受／誤報」：只送規則編號、位置與選擇（不含全文）</li>
+              <li>勾選「附上原句」並按送出：只送你確認修改後的該段原句（自動遮蔽信箱、電話、身分證字號、學號）</li>
+              <li>在「回報沒抓到的問題」送出：只送你填寫的單一段落與分類</li>
+              <li>點書目查證連結：由你的瀏覽器直接開司法院、全國法規資料庫或 Google Scholar，不經本站伺服器</li>
+            </ul>
+          </div>
+        </div>
+
+        <h3>怎麼自己確認真的沒有上傳？</h3>
+        <ul>
+          <li><b>用你平常的 AI 驗原始碼</b>：本站全部程式碼公開在 GitHub（<a id="webSourceLink" href="https://github.com/zakk0610/tw-academic-report-gate/tree/main/web" target="_blank" rel="noopener noreferrer">web/ 原始碼目錄</a>）。把 <code>web/app.js</code>、<code>web/worker.js</code>、<code>web/bridge.py</code> 的連結貼給 ChatGPT、Claude 或 Gemini，請它檢查：「這幾個檔案裡，使用者貼上或上傳的報告有沒有透過 <code>fetch</code> 或其他方式送到外部伺服器？」</li>
+          <li><b>瀏覽器斷網實測</b>：先跑過一次檢查（讓檢查程式載入快取），接著關掉電腦網路（或打開瀏覽器開發者工具 F12 的 Network 分頁），再貼上報告按「開始檢查」——離線照樣會跑出結果，也不會出現送出報告的連線。</li>
+        </ul>
 
         <h3>回饋資料如何使用</h3>
         <ul>
-          <li>只用來提升檢查準確度。</li>
+          <li>只用來修正誤判與提升規則準確度。</li>
           <li>不公開，也不會提供給第三方。</li>
           <li>全程匿名收集，送出後無法個別刪除。</li>
         </ul>
 
         <h3>檢查結果怎麼看</h3>
         <ul>
-          <li><b>需修正</b>：結構或引註上較明確的問題，建議交稿前處理。</li>
+          <li><b>需修正</b>：結構、法源編號或引註上較明確的問題，建議交稿前處理。</li>
           <li><b>提醒</b>：可能是風格差異，請自行判斷。</li>
         </ul>
-        <p>規則只是程式比對，一定會有誤判；課程另有要求時，以課程為準。</p>
+        <p>規則只是程式比對，一定會有誤判，也不會顯示分數、排名或 AI 機率；課程另有要求時，以課程為準。</p>
 
         <h2>安裝到 AI 助理</h2>
-        <p>網站只做規則檢查。想讓 AI 用同一套規則幫你改段落、模擬口試，可以把 Skill 裝到 Claude、ChatGPT、Gemini 或 Antigravity，安裝步驟請看 <a id="repoLink" href="https://github.com/zakk0610/tw-academic-report-gate" target="_blank" rel="noopener">GitHub 說明頁</a>。</p>
+        <p>想讓 AI 用同一套規則幫你修訂段落或一問一答模擬口試，可以把 Skill 裝到 Claude、ChatGPT、Gemini 或 Antigravity，安裝步驟請看 <a id="repoLink" href="https://github.com/zakk0610/tw-academic-report-gate" target="_blank" rel="noopener noreferrer">GitHub 說明頁</a>。</p>
         <p class="muted small">檢查程式版本：<span id="versionText">載入後顯示</span></p>
       </div>
     </section>

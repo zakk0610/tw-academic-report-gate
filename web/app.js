@@ -93,9 +93,32 @@
     })
   );
   $("#repoLink").href = CFG.repoUrl || "#";
+  if ($("#webSourceLink") && CFG.repoUrl) {
+    $("#webSourceLink").href = `${CFG.repoUrl.replace(/\/$/, "")}/tree/main/web`;
+  }
   if (!ENDPOINT) {
     $("#feedbackNotice").textContent = "回饋功能尚未開放，目前只提供檢查。";
   }
+
+  // ---------------------------------------------------------------- sample report
+  const SAMPLE_REPORT = `# 數位平台個人資料告知義務與實務見解評析
+
+## 壹、前言
+
+本文探討數位平台於收集使用者行為紀錄時，依個人資料保護法第8條與民法第184條所負之告知義務與損害賠償責任，並對照釋字第791號解釋與111年憲判字第13號判決之資訊隱私權脈絡。
+
+## 貳、實務見解整理
+
+最高法院 110 年度台上字第 1234 號判決、最高法院 109 年度台上字第 567 號判決與臺灣高等法院 108 年度上字第 89 號判決均認為應從嚴認定告知範圍。此外，有論者誤引個人資料保護法第99條與釋字第850號作為立論基礎，實務於司法實踐中亦尚待檢視。
+
+## 參、結論
+
+平台告知義務應以具體明確為原則。惟本文受限於篇幅，未來仍有待進一步研究。
+
+## 參考文獻
+
+王澤鑑（2020），《侵權行為法》，台北：自版，頁 112-135。
+法務部全國法規資料庫，https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=I0050021`;
 
   // ---------------------------------------------------------------- input
   const fileInput = $("#file");
@@ -109,6 +132,14 @@
     fileInput.value = "";
     $("#clearFile").hidden = true;
     paste.disabled = false;
+  });
+  $("#loadSample").addEventListener("click", () => {
+    fileInput.value = "";
+    $("#clearFile").hidden = true;
+    paste.disabled = false;
+    $("#profile").value = "law";
+    paste.value = SAMPLE_REPORT;
+    $("#run").click();
   });
 
   function currentOptions() {
@@ -301,6 +332,104 @@
     ],
   ];
 
+  function stripAiTracking(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      u.searchParams.delete("utm_source");
+      u.searchParams.delete("ref");
+      return u.toString();
+    } catch (_) {
+      return rawUrl;
+    }
+  }
+
+  function citationLinks(key, item) {
+    const links = [];
+    if (key === "authorities") {
+      const text = item.authority || "";
+      const mJy = text.match(/釋字第\s*(\d+)\s*號/);
+      if (mJy) {
+        links.push({
+          label: "憲法法庭（釋字）",
+          href: `https://cons.judicial.gov.tw/jcc/zh-tw/jep03/show?expno=${encodeURIComponent(mJy[1])}`,
+        });
+      } else if (/憲[判裁]字/.test(text)) {
+        links.push({
+          label: "憲法法庭",
+          href: "https://cons.judicial.gov.tw/jcc/zh-tw/jud01",
+          copyText: text,
+          title: "開啟憲法法庭裁判查詢（點擊時同步複製字號）",
+        });
+        links.push({
+          label: "司法院裁判書",
+          href: `https://judgment.judicial.gov.tw/FJUD/default.aspx?kw=${encodeURIComponent(text)}`,
+          copyText: text,
+          title: "開啟司法院裁判書系統（點擊時同步複製字號方便貼上）",
+        });
+      } else {
+        links.push({
+          label: "司法院裁判書",
+          href: `https://judgment.judicial.gov.tw/FJUD/default.aspx?kw=${encodeURIComponent(text)}`,
+          copyText: text,
+          title: "開啟司法院裁判書系統（點擊時同步複製字號方便貼上）",
+        });
+      }
+      links.push({
+        label: "Google Scholar",
+        href: `https://scholar.google.com/scholar?q=${encodeURIComponent(text)}`,
+      });
+    } else if (key === "statutes") {
+      const text = item.statute || "";
+      const mTw = text.match(/^([\u4e00-\u9fff]+)第([0-9一二三四五六七八九十百千]+)/);
+      if (mTw) {
+        const kw = `${mTw[1]} ${mTw[2]}`;
+        links.push({
+          label: "全國法規資料庫",
+          href: `https://law.moj.gov.tw/Law/LawSearchResult.aspx?ty=ONEBAR&kw=${encodeURIComponent(kw)}`,
+        });
+      }
+      links.push({
+        label: "Google Scholar",
+        href: `https://scholar.google.com/scholar?q=${encodeURIComponent(text)}`,
+      });
+    } else if (key === "bibliography") {
+      const raw = (item.entry || "").trim();
+      const mTitle = raw.match(/[《〈]([^》〉]{4,60})[》〉]/);
+      const q = mTitle ? mTitle[1] : raw.slice(0, 90);
+      links.push({
+        label: "Google Scholar",
+        href: `https://scholar.google.com/scholar?q=${encodeURIComponent(q)}`,
+      });
+    } else if (key === "dois") {
+      const doi = item.doi || "";
+      if (doi) {
+        links.push({ label: "開啟 DOI", href: `https://doi.org/${encodeURI(doi)}` });
+        links.push({
+          label: "Google Scholar",
+          href: `https://scholar.google.com/scholar?q=${encodeURIComponent(doi)}`,
+        });
+      }
+    } else if (key === "urls") {
+      const raw = item.url || "";
+      if (/^https?:\/\//i.test(raw)) {
+        const href = item.has_ai_tracking ? stripAiTracking(raw) : raw;
+        links.push({
+          label: item.has_ai_tracking ? "移除追蹤參數開啟" : "開啟原網址",
+          href,
+        });
+      }
+    } else if (key === "foreign_jurisdictions") {
+      const jur = item.jurisdiction || "";
+      if (jur) {
+        links.push({
+          label: "Google Scholar",
+          href: `https://scholar.google.com/scholar?q=${encodeURIComponent(jur)}`,
+        });
+      }
+    }
+    return links;
+  }
+
   function renderCitations(inv) {
     const box = $("#citations");
     box.innerHTML = "";
@@ -315,8 +444,10 @@
       h.textContent = `${title}（${items.length}）`;
       card.appendChild(h);
       for (const item of items) {
+        const wrap = document.createElement("div");
+        wrap.className = "cit-item";
         const row = document.createElement("label");
-        row.className = "cit-item";
+        row.className = "cit-check-row";
         const cb = document.createElement("input");
         cb.type = "checkbox";
         const main = document.createElement("span");
@@ -335,7 +466,30 @@
           main.appendChild(loc);
         }
         row.append(cb, main);
-        card.appendChild(row);
+        wrap.appendChild(row);
+
+        const links = citationLinks(key, item);
+        if (links.length) {
+          const linkBar = document.createElement("div");
+          linkBar.className = "cit-links";
+          for (const lk of links) {
+            const a = document.createElement("a");
+            a.className = "cit-link";
+            a.href = lk.href;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = `${lk.label} ↗`;
+            if (lk.title) a.title = lk.title;
+            if (lk.copyText && navigator.clipboard && navigator.clipboard.writeText) {
+              a.addEventListener("click", () => {
+                navigator.clipboard.writeText(lk.copyText).catch(() => {});
+              });
+            }
+            linkBar.appendChild(a);
+          }
+          wrap.appendChild(linkBar);
+        }
+        card.appendChild(wrap);
       }
       box.appendChild(card);
     }
@@ -352,7 +506,12 @@
       lines.push(`## ${title}`, "");
       for (const item of items) {
         const extra = flags(item);
-        lines.push(`- [ ] ${label(item)}${item.location ? `（${item.location}）` : ""}${extra.length ? ` ⚠ ${extra.join("；")}` : ""}`);
+        const linkMd = citationLinks(key, item)
+          .map((lk) => `[${lk.label}](${lk.href})`)
+          .join("｜");
+        lines.push(
+          `- [ ] ${label(item)}${item.location ? `（${item.location}）` : ""}${extra.length ? ` ⚠ ${extra.join("；")}` : ""}${linkMd ? ` — ${linkMd}` : ""}`
+        );
       }
       lines.push("");
     }

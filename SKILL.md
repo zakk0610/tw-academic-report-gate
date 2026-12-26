@@ -136,8 +136,12 @@ python3 scripts/verify_report.py slides <簡報路徑> --minutes 20 --paper <報
 | `R6A/R6B` | 結論出現研究限制 | BLOCK（`law`） / 豁免（`social`） | 法學報告研究限制一律放「緒論／研究範圍與限制」；社科實證允許結論交代研究限制 |
 | `R7A/R7B/R7C` | 無法查核的外文翻譯與離題比較法 | `R7A` 篇幅無原文錨點 BLOCK（順帶提及／已附原文錨點／轉引降 WARN）；`R7B` `law` BLOCK（豁免題目國別）／`social` WARN | 核對 `--readable-langs`、正文或註腳二手轉引標註、選樣正當性與原文錨點 |
 | `R8A–R8E` | 大陸用語、術語誤用、AI 套語、條列正文與標題破綻 | `R8A/B/D/E` WARN（`R8D` 豁免案例／圖表／摘要）；`R8C` BLOCK | 校準台灣法律用語（豁免引號／書名號與「合同行為」；對岸脈絡加註供自行確認）、刪 AI 填充詞與套語、禁簡報條列體、提醒檢視章節標題冒號與主標題套板尾綴 |
-| `R9A–R9D` | 異常書目年份、缺查證錨點、標題層級混用與 AI 來源參數連結 | `R9A` BLOCK / `R9B/C/D` WARN | 擋下正文／註腳／書目異常或未來出版年；補瀏覽日與期刊頁碼；統一標題序號；連結含 `utm_source=chatgpt.com` 等參數時僅溫和提醒核對一手來源與揭露規定（不代表代寫） |
+| `R9A–R9E` | 異常書目年份、缺查證錨點、標題層級混用、AI 來源連結與台灣法源編號邊界 | `R9A/R9E` BLOCK / `R9B/C/D` WARN | 擋下異常出版年與超出台灣常用法典條號上限、釋字 1–813、憲判字 111 年起之不存在編號；補瀏覽日與頁碼；統一標題序號；連結含 `utm_source=chatgpt.com` 等參數時溫和提醒核對一手來源（不代表代寫） |
 
-### 選配法源查證工具（非必要）
-- 若環境已掛載台灣法律資料庫 MCP（如 `mcp-taiwan-legal-db`），撰稿前應先查證條文現行效力與判決歷審狀態。
+### 選配串接免費台灣法律 MCP（非必要）
+- 離線檢查時，`scripts/verify_report.py` 已內建台灣常用法典條號上限、釋字第 1–813 號與憲判字民國 111 年起的邊界查核（`R9E`），無須連網即可攔截明顯虛構字號。
+- 若使用支援 MCP 的 AI 環境（如 Claude Desktop、Claude Code、Cursor、Antigravity），可視需要掛載以下免費、免 API Key 的台灣法律 MCP，在執行 `citations` 後進一步核對條文現行文字與判決歷審狀態：
+  - **`legaltechtw/taiwan-law-mcp`**（https://github.com/legaltechtw/taiwan-law-mcp）：免費遠端或 Docker MCP（免 API Key），可查全國法規、司法院裁判、憲法法庭釋憲與立法歷程。
+  - **`lawchat-oss/mcp-taiwan-legal-db`**（https://github.com/lawchat-oss/mcp-taiwan-legal-db，MIT）：本機開源 Python MCP，唯讀連線司法院裁判書、全國法規資料庫、大法官釋字與憲判字。
+- 掛載 MCP 後，查證結果須附上官方網址供作者最終確認；若環境未掛載或連線失敗，維持 `citations` 待查清單，禁止推測或擅自改動原稿法源字號。
 - 撰寫**台灣／歐陸法學學術報告正文**時，避免無意識混用律師意見書／實務備忘錄的「結論先行」模板；若確採英美法、實務意見書或 IRAC 寫作，選分流 `1b`（`--ignore R1`）即可。

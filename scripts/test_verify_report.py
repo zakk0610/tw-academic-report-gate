@@ -2134,6 +2134,87 @@ class PdfInputTests(unittest.TestCase):
         self.assertEqual(len([f for f in f_d4 if f.rule_id == "R4A" and f.severity == "BLOCK"]), 1, msg=f_d4)
         self.assertEqual(len([f for f in f_d4 if f.rule_id == "R4A" and f.severity == "WARN"]), 1, msg=f_d4)
 
+    def test_r9e_tw_legal_bounds_and_case_commentary_tolerance(self) -> None:
+        # 1. _parse_tw_number covers Arabic, Chinese numerals, and invalid mixed tokens
+        self.assertEqual(self.vr._parse_tw_number("184"), 184)
+        self.assertEqual(self.vr._parse_tw_number("一百八十四"), 184)
+        self.assertEqual(self.vr._parse_tw_number("十"), 10)
+        self.assertEqual(self.vr._parse_tw_number("零"), 0)
+        self.assertIsNone(self.vr._parse_tw_number("1百"))
+
+        # 2. R9E catches impossible statute articles, J.Y. Interp > 813, and Const Court < 111 / future / 0
+        md_bad_bounds = (
+            "# 台灣法源邊界測試\n\n"
+            "## 壹、前言\n\n"
+            "本文檢視依民法第1500條與刑法第四百條所生爭議，並討論憲法增修條文第15條與個資法第60條。\n\n"
+            "## 貳、實務與釋憲\n\n"
+            "依民法第1500條重複提及不應重複報錯。實務常誤引釋字第814號、司法院釋字第0號、"
+            "109年憲判字第3號、150年憲裁字第1號與112年憲判字第0號。\n\n"
+            "[^1]: 註腳內出現洗錢防制法第99條。\n"
+        )
+        doc_bad = self.vr.load_paper_text(md_bad_bounds)
+        doc_bad.table_texts.append("表格內出現商標法第300條。")
+        f_bad, _ = self.vr.audit_paper(doc_bad, {"zh", "en"}, set(), profile="law")
+        r9e_blocks = [f for f in f_bad if f.rule_id == "R9E" and f.severity == "BLOCK"]
+        r9e_msgs = "\n".join(f.message for f in r9e_blocks)
+        for expected in (
+            "民法第1500條",
+            "刑法第四百條",
+            "憲法增修條文第15條",
+            "個資法第60條",
+            "洗錢防制法第99條",
+            "商標法第300條",
+            "釋字第814號",
+            "釋字第0號",
+            "109年憲判字第3號",
+            "150年憲裁字第1號",
+            "112年憲判字第0號",
+        ):
+            self.assertIn(expected, r9e_msgs, msg=r9e_msgs)
+        # Deduplication: 民法第1500條 appears twice in prose but should emit once
+        self.assertEqual(sum(1 for f in r9e_blocks if "民法第1500條" in f.message), 1)
+
+        # 3. Anti-false-positive: valid bounds, sub-articles, foreign prefixes, military code, anaphoric
+        md_valid_bounds = (
+            "# 合法台灣與比較法引註\n\n"
+            "## 壹、前言\n\n"
+            "本文探討民法第1225條、刑法第339條之4、憲法第23條、憲法增修條文第12條、釋字第813號與111年憲判字第1號。\n\n"
+            "## 貳、比較法與特別法\n\n"
+            "相較於我國規定，德國民法第1500條、德國「民法第1500條」、陸海空軍刑法第500條與本法第999條皆不屬我國一般法典條號上限。\n"
+        )
+        doc_ok = self.vr.load_paper_text(md_valid_bounds)
+        f_ok, _ = self.vr.audit_paper(doc_ok, {"zh", "en", "de"}, set(), profile="law")
+        self.assertEqual([f for f in f_ok if f.rule_id == "R9E"], [], msg=f_ok)
+
+        # 4. Case commentary fault tolerance: case-summary sections & evaluative phrasing & metadata headings
+        md_case_note = (
+            "# 平台外送員從屬性之認定\n\n"
+            "## 評析對象：最高法院112年度台上字第1234號民事判決\n\n"
+            "## 壹、案例事實\n\n"
+            "本案關鍵在於演算法派單控制。原告起訴主張僱傭關係存在，先後經臺灣臺北地方法院110年度勞訴字第100號判決、"
+            "臺灣高等法院111年度勞上字第200號判決及最高法院112年度台上字第1234號判決審理。\n\n"
+            "## 貳、裁判要旨\n\n"
+            "契約名稱未必決定實質法律關係。法院從人格從屬性與經濟從屬性兩端逐一檢視派單制度。本案最後廢棄發回。\n\n"
+            "## 參、判決評析\n\n"
+            "就人格從屬性之審查密度而言，原審過於拘泥外觀簽約形式，本判決並未採納單一形式標準，誠值肯定；"
+            "然就演算法懲戒與評分停權之舉證責任分配，本判決容有疑義，尚難贊同。\n\n"
+            "## 肆、結論\n\n"
+            "數位平台勞務契約應回歸實質從屬性判斷，並由立法者明定演算法透明義務。\n"
+        )
+        doc_cn = self.vr.load_paper_text(md_case_note)
+        f_cn, stats_cn = self.vr.audit_paper(doc_cn, {"zh", "en"}, set(), profile="law")
+        # Preconditions: colon heading parsed, case-commentary analysis recognized
+        self.assertTrue(any(h.title.startswith("評析對象：") for h in doc_cn.headings))
+        self.assertGreaterEqual(stats_cn["analysis_paragraphs"], 1)
+        block_ids = [f.rule_id for f in f_cn if f.severity == "BLOCK"]
+        self.assertEqual(block_ids, [], msg=f_cn)
+        # R8D must exempt 評析對象：...
+        self.assertNotIn("R8D", {f.rule_id for f in f_cn}, msg=f_cn)
+        # R1A and R4A in 案例事實/裁判要旨 should be WARN (not BLOCK), and R1B skipped
+        self.assertIn("R4A", {f.rule_id for f in f_cn if f.severity == "WARN"}, msg=f_cn)
+        self.assertIn("R1A", {f.rule_id for f in f_cn if f.severity == "WARN"}, msg=f_cn)
+        self.assertNotIn("R1B", {f.rule_id for f in f_cn}, msg=f_cn)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

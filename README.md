@@ -12,7 +12,7 @@
 
 直接開啟 **[法律／社科報告檢查網頁版](https://zakk0610.github.io/tw-academic-report-gate/)** 就能使用：
 
-- 貼上文字或上傳 `.docx`／`.pdf`／`.md`／`.txt`，直接在瀏覽器裡完成報告檢查與書目法源清單，**內容不會上傳**。
+- 貼上文字、選擇 `.docx`／`.pdf`／`.md`／`.txt`，或按「載入範例報告試跑」，直接在瀏覽器裡完成報告檢查（含台灣常用法典條號與釋字／憲判字邊界查核）與書目法源清單（每筆附司法院、全國法規資料庫或 Google Scholar 查證連結），**內容不會上傳**。
 - 若需要 AI 協助改寫段落、簡報配時檢查、教師批次初篩或模擬口試，請改用下方的 AI 聊天室版本。
 
 ## 快速使用（AI 聊天視窗）
@@ -102,7 +102,7 @@ python3 -B scripts/check_coverage.py
 ```
 
 - 開發與測試規範（含防誤報測試與覆蓋閘門要求）：[CONTRIBUTING.md](CONTRIBUTING.md)
-- 選配台灣法源查證 MCP（非必要）：[lawchat-oss/mcp-taiwan-legal-db](https://github.com/lawchat-oss/mcp-taiwan-legal-db)（MIT）
+- 選配免費台灣法源查證 MCP（非必要、免 API Key）：[legaltechtw/taiwan-law-mcp](https://github.com/legaltechtw/taiwan-law-mcp)（遠端／Docker）、[lawchat-oss/mcp-taiwan-legal-db](https://github.com/lawchat-oss/mcp-taiwan-legal-db)（本機 MIT）
 - 檔案結構：`SKILL.md`、`CONTRIBUTING.md`、`scripts/verify_report.py`、`scripts/lint_docs.py`、`scripts/test_verify_report.py`、`scripts/check_coverage.py`、`references/rewrite-patterns.md`、`references/presentation-protocol.md`、`references/adversarial-audit.md`、`references/oral-defense-drill.md`、`docs/student-law-100-ai-study.md`、`docs/development-report.md`
 
 </details>
