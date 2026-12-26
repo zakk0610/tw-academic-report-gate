@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>法律／社科報告檢查</title>
-  <meta name="description" content="貼上報告或上傳 Word 檔，檢查論證結構、引註與書目。內容不會上傳。">
+  <meta name="description" content="貼上報告或選擇 Word 檔，檢查論證結構、引註與書目。內容不會上傳。">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📑</text></svg>">
   <link rel="stylesheet" href="style.css">
   <script src="config.js"></script>
@@ -33,7 +33,7 @@
         <label for="paste" class="label">貼上報告</label>
         <textarea id="paste" rows="10" placeholder="貼上全文。保留章節標題（如「壹、前言」）會更準。"></textarea>
         <div class="row file-row">
-          <span class="muted">或上傳檔案：</span>
+          <span class="muted">或選擇檔案：</span>
           <input id="file" type="file" accept=".docx,.md,.txt,.pdf">
           <button id="clearFile" class="link-btn" hidden>改用貼上的文字</button>
         </div>
@@ -74,13 +74,13 @@
         </div>
 
         <div id="sub-findings" class="subpage active">
-          <p id="feedbackNotice" class="notice">每條提醒都能按「有幫助」或「誤報」，幫忙增進系統準確度；勾選「附上原句」才會送出原句。</p>
+          <p id="feedbackNotice" class="notice">每條提醒都能按「有幫助」或「誤報」，幫忙提升檢查準確度；勾選「附上原句」才會把那段文字送出。</p>
           <div id="findings"></div>
         </div>
 
         <div id="sub-citations" class="subpage">
           <div class="card">
-            <p class="muted">以下整理報告中的判決、法條、文獻與網址。清單<b>不會確認它們是否存在</b>，請逐筆到原資料庫（司法院裁判書系統、全國法規資料庫、華藝、月旦等）核對。</p>
+            <p class="muted">這裡整理出報告裡的判決、法條、文獻與網址，但<b>不會確認真偽</b>，請逐筆回原資料庫（司法院裁判書系統、全國法規資料庫、華藝、月旦等）核對。</p>
             <div class="row">
               <button id="exportCitations">下載核對清單（.md）</button>
             </div>
@@ -147,14 +147,14 @@
     <section id="page-about" class="page">
       <div class="card prose">
         <h2>內容會上傳嗎？</h2>
-        <p><b>不會。</b>檢查在本地端的瀏覽器內完成，你貼的內容和檔案都不會回傳。載入完成後，無網路也可以使用。</p>
+        <p><b>不會。</b>檢查在你的瀏覽器裡完成，你貼的內容和檔案都不會上傳。載入完成後，沒有網路也能用。</p>
 
         <h3>哪些資料會送出</h3>
         <table class="plain">
           <thead><tr><th>情況</th><th>送出的內容</th></tr></thead>
           <tbody>
             <tr><td>檢查</td><td>無</td></tr>
-            <tr><td>按下回饋</td><td>你選的回饋（附規則代碼與位置）</td></tr>
+            <tr><td>按下回饋</td><td>你選的回饋（附規則編號與位置）</td></tr>
             <tr><td>勾選「附上原句」並送出</td><td>原句、補充說明</td></tr>
             <tr><td>在「回報沒抓到的問題」送出</td><td>段落內容、問題分類、補充說明</td></tr>
           </tbody>
@@ -163,20 +163,20 @@
 
         <h3>回饋資料如何使用</h3>
         <ul>
-          <li>增進系統準確度。</li>
-          <li>資料不會公開或轉讓。</li>
-          <li>資料都是匿名收集，送出後無法個別刪除。</li>
+          <li>只用來提升檢查準確度。</li>
+          <li>不公開，也不會提供給第三方。</li>
+          <li>全程匿名收集，送出後無法個別刪除。</li>
         </ul>
 
         <h3>檢查結果怎麼看</h3>
         <ul>
           <li><b>需修正</b>：結構或引註上較明確的問題，建議交稿前處理。</li>
           <li><b>提醒</b>：可能是風格差異，請自行判斷。</li>
-          <li>規則是程式比對，一定有誤判。課程另有要求時，以課程為準。</li>
         </ul>
+        <p>規則只是程式比對，一定會有誤判；課程另有要求時，以課程為準。</p>
 
         <h2>安裝到 AI 助理</h2>
-        <p>網站只做規則檢查。想讓 AI 用同一套規則幫你改段落、模擬口試，可把 Skill 裝到 Claude、ChatGPT、Gemini 或 Antigravity，步驟見 <a id="repoLink" href="https://github.com/zakk0610/tw-academic-report-gate" target="_blank" rel="noopener">GitHub 說明頁</a>。</p>
+        <p>網站只做規則檢查。想讓 AI 用同一套規則幫你改段落、模擬口試，可以把 Skill 裝到 Claude、ChatGPT、Gemini 或 Antigravity，安裝步驟請看 <a id="repoLink" href="https://github.com/zakk0610/tw-academic-report-gate" target="_blank" rel="noopener">GitHub 說明頁</a>。</p>
         <p class="muted small">檢查程式版本：<span id="versionText">載入後顯示</span></p>
       </div>
     </section>

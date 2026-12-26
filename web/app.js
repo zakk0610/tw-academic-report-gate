@@ -147,10 +147,10 @@
     }
     const opts = currentOptions();
     runBtn.disabled = true;
-    status.textContent = scriptVersion ? "檢查中…" : "第一次使用需載入，約 5–15 秒…";
+    status.textContent = scriptVersion ? "檢查中……" : "第一次使用要先載入檢查程式，約 5–15 秒……";
     try {
       await engineReady();
-      status.textContent = filename.toLowerCase().endsWith(".pdf") ? "讀取 PDF 中…" : "檢查中…";
+      status.textContent = filename.toLowerCase().endsWith(".pdf") ? "讀取 PDF 中……" : "檢查中……";
       const t0 = performance.now();
       const result = await call(
         "check",
@@ -186,7 +186,7 @@
     const summary = $("#summaryText");
     summary.innerHTML = "";
     if (!result.findings.length) {
-      summary.innerHTML = '<span class="pill ok">沒有發現問題</span>';
+      summary.innerHTML = '<span class="pill ok">沒抓到問題</span>';
     } else {
       if (blocks) summary.insertAdjacentHTML("beforeend", `<span class="pill block">需修正 ${blocks}</span>`);
       if (warns) summary.insertAdjacentHTML("beforeend", `<span class="pill warn">提醒 ${warns}</span>`);
@@ -195,7 +195,7 @@
     const box = $("#findings");
     box.innerHTML = "";
     if (!result.findings.length) {
-      box.innerHTML = '<div class="card empty">沒抓到問題。規則有極限，交稿前仍建議再讀一遍。</div>';
+      box.innerHTML = '<div class="card empty">這次沒抓到問題。程式無法看出所有邏輯疏漏，交稿前還是建議再讀一遍。</div>';
     }
     const tpl = $("#tpl-finding");
     result.findings.forEach((f, i) => box.appendChild(buildFinding(tpl, f, i, opts)));
@@ -290,7 +290,7 @@
       (x) => x.url,
       (x) => [
         !x.has_access_date && "缺最後瀏覽日期",
-        x.has_ai_tracking && "網址帶有 AI 工具標記，請自己開啟原頁確認",
+        x.has_ai_tracking && "網址帶有 AI 工具標記，請自己開啟原始網頁確認",
       ].filter(Boolean),
     ],
     [
@@ -374,7 +374,7 @@
     const raw = $("#missedText").value.trim();
     if (raw.length < 10) {
       $("#missedPreviewBox").hidden = true;
-      alert("請貼上至少一句完整的句子。");
+      alert("請至少貼上一句完整的話。");
       return;
     }
     $("#missedFinal").value = mask(raw).slice(0, 1500);
