@@ -1,17 +1,17 @@
 ---
 name: tw-academic-report-gate
-description: 台灣法律／社會科學報告與口頭簡報的自檢、書目查核與口試演練 Skill（跨 Antigravity、Claude、ChatGPT/Codex、Gemini 通用）。支援法學（--profile law）與社科（--profile social）雙領域規則防誤報，未指定用途時先條件式詢問模式，以零依賴 Python 腳本 scripts/verify_report.py 執行報告檢查、簡報配時、法源書目核對清單（citations）、教授初篩（唯讀）與一問一答模擬口試（drill）。
+description: 台灣法律／社會科學報告與口頭簡報的檢查、書目查核與口試演練 Skill（跨 Antigravity、Claude、ChatGPT/Codex、Gemini 通用）。支援法學（--profile law）與社科（--profile social）雙領域規則防誤報，未指定用途時先條件式詢問模式，以零依賴 Python 腳本 scripts/verify_report.py 執行報告檢查、簡報配時、法源書目核對清單（citations）、教授初篩（唯讀）與一問一答模擬口試（drill）。
 ---
-# 台灣法律／社科報告與簡報自檢與口試演練（TW Academic Report Gate）
+# 台灣法律／社科報告與簡報檢查、口試演練（TW Academic Report Gate）
 
 > 凡可由規則自動檢查的結構與表達破綻，一律交由 [scripts/verify_report.py](scripts/verify_report.py) 強制攔截（有 `BLOCK` 即回傳 exit code `1`）；本檔定義啟動前分流、三種任務模式、兩輪確認制與教授口試互動規則。
 
 ## 啟動前分流（條件式自動詢問）
 
-- **已明確指定時直接執行**：若使用者已說明任務（自檢修訂／教授初篩／模擬口試）與領域（法學／社科／簡報），直接執行對應腳本，不重複發問。
+- **已明確指定時直接執行**：若使用者已說明任務（檢查修訂／教授初篩／模擬口試）與領域（法學／社科／簡報），直接執行對應腳本，不重複發問。
 - **僅上傳檔案或指令籠統時，跑腳本前只問一次**（回覆代碼如 `A2` 即可）：
   1. **這次要做什麼？**
-     - `A` 學生自檢與修訂（預設，先列問題清單，確認後再改）
+     - `A` 學生檢查與修訂（預設，先列問題清單，確認後再改）
      - `B` 教授／助教初篩與約談出題（唯讀，只列風險點、待查書目與追問題，**絕不修改原檔，也不得僅憑規則標記直接指控抄襲或代寫**）
      - `C` 教授口試模擬演練（一問一答 5 題＋上台急救卡）
   2. **稿件領域與格式是哪一種？**（決定規則寬嚴，避免跨領域誤報）
@@ -27,7 +27,7 @@ description: 台灣法律／社會科學報告與口頭簡報的自檢、書目�
 
 | 模式與觸發意圖 | 對應流程與核心指令 | 視需要載入之參考文件 |
 | :--- | :--- | :--- |
-| **模式 A｜學生報告與簡報自檢（預設）**<br>檢查／修訂報告（`.md`/`.txt`/`.docx`/`.pdf`）或簡報（`.pptx`/`.pdf`/`.md`/`.txt`） | 下方「模式 A」：`paper`（`--profile law\|social`）、`citations`、`slides` | 改寫段落 → [references/rewrite-patterns.md](references/rewrite-patterns.md)<br>重整簡報與配時 → [references/presentation-protocol.md](references/presentation-protocol.md)<br>交稿前教授盲審 → [references/adversarial-audit.md](references/adversarial-audit.md) |
+| **模式 A｜學生報告與簡報檢查（預設）**<br>檢查／修訂報告（`.md`/`.txt`/`.docx`/`.pdf`）或簡報（`.pptx`/`.pdf`/`.md`/`.txt`） | 下方「模式 A」：`paper`（`--profile law\|social`）、`citations`、`slides` | 改寫段落 → [references/rewrite-patterns.md](references/rewrite-patterns.md)<br>重整簡報與配時 → [references/presentation-protocol.md](references/presentation-protocol.md)<br>交稿前教授盲審 → [references/adversarial-audit.md](references/adversarial-audit.md) |
 | **模式 B｜教授／助教初篩與約談出題（唯讀）**<br>「我是老師／助教」「幫我初篩學生報告」「出約談追問題」 | 下方「模式 B」：單份 `paper`＋`citations`＋`drill`，全班 `batch` | 不需額外參考檔（唯讀輸出，禁改原檔） |
 | **模式 C｜教授口試模擬演練**<br>「教授口試模擬演練」「口試模擬模式」「模擬口試」「口試演練」「出題考我」「練習回答教授提問」 | 下方「模式 C」：`drill` | **必讀** → [references/oral-defense-drill.md](references/oral-defense-drill.md) |
 
@@ -51,7 +51,7 @@ description: 台灣法律／社會科學報告與口頭簡報的自檢、書目�
 
 ---
 
-## 模式 A｜學生報告與簡報自檢流程
+## 模式 A｜學生報告與簡報檢查流程
 
 ### 步驟 0｜環境健檢（首次或異常時執行）
 ```bash

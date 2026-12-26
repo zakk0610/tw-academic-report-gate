@@ -1,4 +1,4 @@
-# 報告自檢網站（web/）
+# 報告檢查網站（web/）
 
 免安裝的網頁版，讓人貼上報告或上傳檔案就能跑 [verify_report.py](../scripts/verify_report.py) 的 `paper` 與 `citations` 檢查，並收集規則誤報與漏抓回饋。
 
@@ -6,11 +6,11 @@
 
 - 檢查在使用者瀏覽器內用 [Pyodide](https://pyodide.org/) 執行，報告內容不會上傳。
 - 網站直接載入 repo 裡同一份 `scripts/verify_report.py`（部署時複製進去），規則改了網站會自動同步，不用維護兩套程式。
-- 只有使用者按回饋按鈕、勾選「附上這一句」或送出漏抓回報時，才會把資料送到 Google Sheet（見 [apps-script/README.md](../apps-script/README.md)）。送出前會在瀏覽器端先遮蔽信箱、電話、身分證字號與學號。
+- 只有使用者按回饋按鈕、勾選「附上原句」或送出「回報沒抓到的問題」時，才會把資料送到 Google Sheet（見 [apps-script/README.md](../apps-script/README.md)）。送出前會在瀏覽器端先遮蔽信箱、電話、身分證字號與學號。
 
 | 檔案 | 用途 |
 | :--- | :--- |
-| `index.html`／`style.css` | 頁面與樣式（報告自檢、書目清單、回報漏抓、隱私與安裝） |
+| `index.html`／`style.css` | 頁面與樣式（報告檢查、書目清單、回報沒抓到的問題、隱私與安裝） |
 | `app.js` | 介面邏輯、個資遮蔽、送出回饋 |
 | `worker.js` | 背景執行 Pyodide（module worker），避免畫面卡住 |
 | `bridge.py` | Python 端橋接，呼叫 CLI 同一組函式並回傳 JSON |
