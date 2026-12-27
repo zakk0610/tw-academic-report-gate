@@ -268,26 +268,39 @@
         ? "英美法／實務意見書（IRAC）"
         : "台灣法學報告／判決評析";
     const lines = [
-      `我剛用規則工具跑過這份「${profileLabel}」報告的表層檢查，接下來請依本專案 references/adversarial-audit.md 的既有盲審清單，以${isSocial ? "社會科學指導教授" : "台灣法學指導教授"}視角做第二層文意複查。`,
+      `我剛用規則工具跑過這份「${profileLabel}」報告的表層檢查，接下來請以${isSocial ? "社會科學指導教授" : "台灣法學指導教授"}視角，依下方三項交稿前盲審清單做第二層文意複查。`,
       "",
       "【請嚴格遵守以下原則】",
-      "1. 只先列編號問題與修改建議清單，不要直接覆寫全文，也不要擅自改掉我的引用來源、條號、數據或原意。",
-      "2. 不要給分數、排名或猜測 AI 機率。",
-      "3. 依 references/adversarial-audit.md 既有三項逐一檢核：",
+      "1. 只先列編號問題與修改建議清單，列出後先停住問我要先處理哪幾項；不要直接覆寫全文，也不要擅自改掉我的引用來源、條號、數據或原意。",
+      "2. 不要給分數、排名或猜測 AI 機率；若我只貼上部分章節或文內無相關法源／數據，請直接標註「不適用／未提供」，切勿腦補。",
+      "3. 依以下三項逐一檢核：",
       "   (1) 問題意識與實質論證攻防：能否用 30 字以內問句說出核心問題、100 字以內肯定句說出本文主張？重點判決／文獻是否拆解核心理由並回應反面見解？結論建議是否確實從本文分析推導出來，而非泛泛建言？",
       "   (2) 法源時效、數據因果與外文查核：引用的法條、大法庭裁定或憲法法庭裁判是否為現行有效版本（請標出需人工核對處，勿自行捏造條文）？指標定義、因果方向與數據是否邏輯自洽？外國法選樣理由是否清楚？",
       "   (3) 中文論述氣口與連貫性：段落之間是否清楚承接、沒有像拼貼卡片般的邏輯斷層？段尾是否緊扣具體論點，沒有面面俱到卻沒說重點的空話？",
     ];
     if (findings.length) {
-      lines.push("", `【本機規則已抓出的提醒（共 ${findings.length} 項，可順帶確認改法）】`);
-      findings.slice(0, 10).forEach((f) => lines.push(`- [${f.rule_id}] ${f.location}：${f.message}`));
+      const shownF = findings.slice(0, 10);
+      const truncF = findings.length > shownF.length ? `，僅列前 ${shownF.length} 項` : "";
+      lines.push("", `【本機規則已抓出的提醒（共 ${findings.length} 項${truncF}，請先核對是否屬誤報再給改法）】`);
+      shownF.forEach((f) => {
+        const snippet = f.excerpt ? `（原句節錄：${String(f.excerpt).slice(0, 50)}）` : "";
+        lines.push(`- [${f.rule_id}] ${f.location}：${f.message}${snippet}`);
+      });
     }
-    const auths = (cit.authorities || []).slice(0, 8).map((x) => x.authority);
-    const stats = (cit.statutes || []).slice(0, 10).map((x) => x.statute);
+    const allAuths = (cit.authorities || []).map((x) => x.authority);
+    const allStats = (cit.statutes || []).map((x) => x.statute);
+    const auths = allAuths.slice(0, 8);
+    const stats = allStats.slice(0, 10);
     if (auths.length || stats.length) {
       lines.push("", "【報告引用的主要法源（請特別留意現行時效與內容是否誤引）】");
-      if (stats.length) lines.push(`- 法條：${stats.join("、")}`);
-      if (auths.length) lines.push(`- 裁判／釋憲：${auths.join("、")}`);
+      if (stats.length) {
+        const suffix = allStats.length > stats.length ? `（共 ${allStats.length} 條，僅列前 ${stats.length} 條）` : "";
+        lines.push(`- 法條${suffix}：${stats.join("、")}`);
+      }
+      if (auths.length) {
+        const suffix = allAuths.length > auths.length ? `（共 ${allAuths.length} 項，僅列前 ${auths.length} 項）` : "";
+        lines.push(`- 裁判／釋憲${suffix}：${auths.join("、")}`);
+      }
     }
     lines.push("", "【以下是我的報告內容（請自己貼在下方，貼上前可先移除姓名與學號）】", "（請在此貼上報告全文或欲複查的章節）");
     return lines.join("\n");
@@ -906,15 +919,24 @@ Notes: 最後收束核心回答，若現場剩三分鐘會跳過次要案例直�
     const plan = drillRes.plan || {};
     const mins = drillRes.target_minutes || 20;
     const slots = plan.exam_blueprint || [];
+    const isSocial = currentOptions().choice === "social";
+    const sh = plan.slide_hotspots || {};
+    const hasSlides = Boolean(sh.total_slides);
+    const auths = plan.cited_authorities || [];
+    const roleLabel = isSocial ? "台灣社會科學指導教授" : "台灣法學院指導教授";
+    const skeletonCore = isSocial ? "核心研究發現／文獻依據" : "核心法條／判決理由";
+    const rescueTail = hasSlides
+      ? `加上 ${mins} 分鐘場次剩 3 分鐘響鈴時的跳頁應變表`
+      : `加上 ${mins} 分鐘場次剩 3 分鐘響鈴時的口頭精簡收尾版`;
     const lines = [
-      "請扮演台灣法學院指導教授，依照下方從我稿件抽出的真實考點，進行「一問一答」模擬口試演練。",
+      `請扮演${roleLabel}，依照下方從我稿件抽出的真實考點，進行「一問一答」模擬口試演練。`,
       "",
       "【互動硬規則（請嚴格遵守）】",
       "1. 一次只問 1 題（共 5 題，依序對應 Q1 到 Q5），丟出第 1 題後立刻停住等我回答，不要一次列出 5 題。",
-      "2. 禁止編造不存在的判決字號或法條；每題必須緊扣下方真實考點。",
+      "2. 禁止編造不存在的判決字號、法條或文獻；每題必須緊扣下方真實考點。",
       "3. 收到我回答後，先抓出最模糊或最容易被評審質疑的缺口，追問 1 輪（1 句即可）再停住等我回應。",
-      "4. 追問結束後給 3 行直白講評（不要空泛稱讚）：判定（過關／險過／破功）、最危險的破綻一句、60 秒答題骨架（結論 → 核心法條／判決理由 → 適用界線），接著拋出下一題。",
-      `5. 5 題全部結束後，幫我整理一份「上台急救卡」（最弱 3 題的 60 秒答題骨架與切忌踩雷句，加上 ${mins} 分鐘場次剩 3 分鐘響鈴時的跳頁應變表）。`,
+      `4. 追問結束後給 3 行直白講評（不要空泛稱讚）：判定（過關／險過／破功）、最危險的破綻一句、60 秒答題骨架（結論 → ${skeletonCore} → 適用界線），接著拋出下一題。`,
+      `5. 5 題全部結束後，幫我整理一份「上台急救卡」（最弱 3 題的 60 秒答題骨架與切忌踩雷句，${rescueTail}）。`,
       "",
       `【本次稿件真實考點（目標報告時間：${mins} 分鐘）】`,
     ];
@@ -923,7 +945,6 @@ Notes: 最後收束核心回答，若現場剩三分鐘會跳過次要案例直�
       lines.push(`  抽考點：${s.target}`);
       lines.push(`  追問方向：${s.angle}`);
     }
-    const auths = plan.cited_authorities || [];
     if (auths.length) {
       lines.push("", "【稿件實際引用裁判／法源】");
       auths.forEach((a) => lines.push(`- ${a.authority}（${a.location}）`));
@@ -933,11 +954,13 @@ Notes: 最後收束核心回答，若現場剩三分鐘會跳過次要案例直�
       lines.push("", "【稿件涉及之外國法制】");
       fjs.forEach((f) => lines.push(`- ${f.jurisdiction}（出現 ${f.mentions} 次，${f.has_original_anchor ? "已見原文錨點" : "未見原文錨點"}）`));
     }
-    const sh = plan.slide_hotspots || {};
-    if (sh.total_slides) {
+    if (hasSlides) {
       lines.push("", `【簡報熱點（共 ${sh.total_slides} 頁）】`);
       if (sh.densest_slide) lines.push(`- 字數最多頁：#${sh.densest_slide.index} ${sh.densest_slide.title}（${sh.densest_slide.char_count} 字）`);
-      if (sh.background_slides && sh.background_slides.length) lines.push(`- 背景／沿革頁：${sh.background_slides.join("、")}`);
+      if (sh.history_slides && sh.history_slides.length) lines.push(`- 背景／沿革頁：${sh.history_slides.join("、")}`);
+    }
+    if (!auths.length && !hasSlides) {
+      lines.push("", "【可選：若考點偏概括，可在下方補貼報告摘要或章節目錄，讓 AI 追問更貼合你的題目】");
     }
     lines.push("", "請現在直接從【第 1 / 5 題】開始發問並停住等我回答。");
     return lines.join("\n");

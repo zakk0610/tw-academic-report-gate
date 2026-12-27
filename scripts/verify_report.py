@@ -1192,20 +1192,20 @@ R3_CONCRETE_ANCHOR_RE = re.compile(
 
 # R4: Authority stacking & missing own legal analysis
 R4_AUTHORITY_RE = re.compile(
-    r"(?:(?:最高法院|最高行政法院|臺灣高等法院|高等法院|臺灣.{1,3}地方法院|地方法院|憲法法庭|智慧財產及商業法院|懲戒法院)?"
-    r"\s*\d{2,3}\s*年度?\s*[^\s，。；、（）()]{1,8}字第\s*\d+\s*號(?:刑事|民事|行政)?(?:判決|裁定|判例)?|"
+    r"(?:(?:最高法院|最高行政法院|臺灣高等法院|高等法院|臺灣.{1,3}地方法院|地方法院|憲法法庭|智慧財產及商業法院|智慧財產法院|懲戒法院)?"
+    r"\s*(?<!\d)\d{2,3}\s*年度?\s*[^\s，。；、（）()釋]{1,8}字第\s*\d+\s*號(?:刑事|民事|行政)?(?:判決|裁定|判例)?|"
     r"(?:最高法院|最高行政法院|臺灣高等法院|高等法院|地方法院)"
-    r"\s*\d{2,3}\s*(?:台上|台抗|台簡|台非|上字|勞上|訴字|判字|裁字|簡上|易字|矚上)\s*\d+(?:\s*號)?(?:判決|裁定|判例)?|"
+    r"\s*(?<!\d)\d{2,3}\s*(?:台上|台抗|台簡|台非|上字|勞上|訴字|判字|裁字|簡上|易字|矚上)\s*\d+(?:\s*號)?(?:判決|裁定|判例)?|"
     r"(?:司法院)?釋字第\s*\d+\s*號(?:解釋)?|"
-    r"(?:憲法法庭\s*)?(?:\d{2,3}\s*年度?\s*)?憲[判裁]字第\s*\d+\s*號(?:判決|裁定)?|"
+    r"(?:憲法法庭\s*)?(?:(?<!\d)\d{2,3}\s*年度?\s*)?憲[判裁]字第\s*\d+\s*號(?:判決|裁定)?|"
     r"大法庭(?:裁定)?|"
     r"法律座談會(?:研討結果|意見)?|"
     r"(?:民事|刑事)庭會議決議|庭長法官聯席會議決議|"
     r"(?:金管會|法務部|財政部|經濟部|內政部|行政院).{0,10}(?:函釋|令|函(?!請|覆|復|送|轉|知|報|詢|示|文)))"
 )
 R4_DOCKET_CORE_RE = re.compile(
-    r"(\d{2,3}年度?[^\s，。；、（）()]{1,8}字第\d+號|"
-    r"\d{2,3}(?:台上|台抗|台簡|台非|上字|勞上|訴字|判字|裁字|簡上|易字|矚上)\d+|"
+    r"((?<!\d)\d{2,3}年度?[^\s，。；、（）()釋]{1,8}字第\d+號|"
+    r"(?<!\d)\d{2,3}(?:台上|台抗|台簡|台非|上字|勞上|訴字|判字|裁字|簡上|易字|矚上)\d+|"
     r"釋字第\d+號|憲[判裁]字第\d+號)"
 )
 R4_FOOTNOTE_PARA_RE = re.compile(
@@ -1593,6 +1593,14 @@ def _scan_foreign_jurisdictions(
 
     outliers = [m.group(0) for m in R7_OUTLIER_RE.finditer(scannable)]
     return full_non_ref_text, detected, outliers
+
+
+def _authority_dedup_key(raw: str) -> str:
+    compact = re.sub(r"\s+", "", raw)
+    m_core = R4_DOCKET_CORE_RE.search(compact)
+    if m_core:
+        return m_core.group(1).replace("年度", "年")
+    return compact
 
 
 def _unique_authority_keys(authorities: Sequence[str]) -> set[str]:
@@ -2907,9 +2915,11 @@ def extract_drill_targets(
             loc = f"{p.section_title} > 第{p.index}段"
             if p.section_role == "body":
                 for auth in R4_AUTHORITY_RE.findall(p.text):
-                    if auth not in seen_auth and len(cited_authorities) < 6:
-                        seen_auth.add(auth)
-                        cited_authorities.append({"authority": auth, "location": loc})
+                    cleaned_auth = re.sub(r"\s+", " ", auth).strip()
+                    auth_key = _authority_dedup_key(cleaned_auth)
+                    if cleaned_auth and auth_key not in seen_auth and len(cited_authorities) < 6:
+                        seen_auth.add(auth_key)
+                        cited_authorities.append({"authority": cleaned_auth, "location": loc})
                 if (
                     ("肯定說" in p.text and "否定說" in p.text)
                     or ("甲說" in p.text and "乙說" in p.text)
@@ -2968,6 +2978,7 @@ def extract_drill_targets(
 
     # Build a 5-slot exam blueprint grounded in real extracted targets
     slots: list[dict[str, str]] = []
+    q1_used_claim0 = False
     if cited_authorities:
         top_auth = "、".join(a["authority"] for a in cited_authorities[:2])
         slots.append(
@@ -2978,6 +2989,7 @@ def extract_drill_targets(
             }
         )
     else:
+        q1_used_claim0 = bool(author_claims)
         slots.append(
             {
                 "slot": "Q1｜核心資料與論據檢驗",
@@ -2986,10 +2998,13 @@ def extract_drill_targets(
             }
         )
 
-    if doctrinal_splits or author_claims:
-        target_text = (
-            doctrinal_splits[0]["excerpt"] if doctrinal_splits else author_claims[0]["excerpt"]
-        )
+    q2_claim = (
+        author_claims[1]
+        if (q1_used_claim0 and len(author_claims) > 1)
+        else (None if q1_used_claim0 else (author_claims[0] if author_claims else None))
+    )
+    if doctrinal_splits or q2_claim:
+        target_text = doctrinal_splits[0]["excerpt"] if doctrinal_splits else q2_claim["excerpt"]
         slots.append(
             {
                 "slot": "Q2｜反方立場壓力測試",
@@ -3156,8 +3171,9 @@ def extract_citations_inventory(doc: PaperDoc) -> dict[str, object]:
     def scan_text(text: str, loc: str) -> None:
         for auth in R4_AUTHORITY_RE.findall(text):
             cleaned = re.sub(r"\s+", " ", auth).strip()
-            if cleaned and cleaned not in seen_auth:
-                seen_auth.add(cleaned)
+            auth_key = _authority_dedup_key(cleaned)
+            if cleaned and auth_key not in seen_auth:
+                seen_auth.add(auth_key)
                 authorities.append({"authority": cleaned, "location": loc})
         for raw_st in STATUTE_TW_RE.findall(text):
             cleaned_st = _clean_tw_statute(raw_st)

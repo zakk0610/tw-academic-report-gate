@@ -2245,6 +2245,51 @@ class PdfInputTests(unittest.TestCase):
         self.assertIn("R1A", {f.rule_id for f in f_cn if f.severity == "WARN"}, msg=f_cn)
         self.assertNotIn("R1B", {f.rule_id for f in f_cn}, msg=f_cn)
 
+    def test_authority_year_truncation_dedup_and_drill_q1_q2_distinct(self) -> None:
+        # 1. Regression from live test on law-cprc-0022: 2011年司法院釋字第687號 must not truncate to 011年...
+        md_auth = (
+            "# 法人犯罪與罪責原則\n\n"
+            "## 壹、實務見解\n\n"
+            "2011年司法院釋字第687號解釋確立無責任即無處罰原則，後續非常上訴（最高法院104年度台非字第269號判決）"
+            "質疑智慧財產法院103年度刑智上易字第13號判決違背釋字第687號解釋意旨，並提及大法庭見解。\n\n"
+            "本文認為應區分自然人罪責與法人組織歸責基礎。\n"
+        )
+        doc_auth = self.vr.load_paper_text(md_auth)
+        inv = self.vr.extract_citations_inventory(doc_auth)
+        auth_labels = [a["authority"] for a in inv["authorities"]]
+        self.assertFalse(any("011年" in a for a in auth_labels), msg=auth_labels)
+        self.assertEqual(sum(1 for a in auth_labels if "687" in a), 1, msg=auth_labels)
+        self.assertIn("智慧財產法院103年度刑智上易字第13號判決", auth_labels, msg=auth_labels)
+        self.assertEqual(self.vr._authority_dedup_key("大法庭"), "大法庭")
+
+        plan_auth = self.vr.extract_drill_targets(doc_auth, [], 20)
+        drill_auths = [a["authority"] for a in plan_auth["cited_authorities"]]
+        self.assertFalse(any("011年" in a for a in drill_auths), msg=drill_auths)
+        self.assertEqual(sum(1 for a in drill_auths if "687" in a), 1, msg=drill_auths)
+
+        # 2. When cited_authorities and doctrinal_splits are empty, Q1 & Q2 must not duplicate author_claims[0]
+        md_one_claim = (
+            "# 單一主張無判決測試\n\n"
+            "## 壹、分析\n\n"
+            "本文認為現行制度在實務執行層面欠缺明確標準，應建立更透明之審查流程。\n"
+        )
+        plan_one = self.vr.extract_drill_targets(self.vr.load_paper_text(md_one_claim), [], 20)
+        slots_one = plan_one["exam_blueprint"]
+        self.assertNotEqual(slots_one[0]["target"], slots_one[1]["target"], msg=slots_one)
+        self.assertEqual(slots_one[1]["target"], "全文核心論點")
+
+        md_two_claims = (
+            "# 雙主張無判決測試\n\n"
+            "## 壹、分析\n\n"
+            "本文認為第一項核心主張應聚焦於事前揭露義務。\n\n"
+            "筆者主張第二項核心觀點應強化事後救濟與舉證責任轉換。\n"
+        )
+        plan_two = self.vr.extract_drill_targets(self.vr.load_paper_text(md_two_claims), [], 20)
+        slots_two = plan_two["exam_blueprint"]
+        self.assertIn("第一項核心主張", slots_two[0]["target"])
+        self.assertIn("第二項核心觀點", slots_two[1]["target"])
+        self.assertNotEqual(slots_two[0]["target"], slots_two[1]["target"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
